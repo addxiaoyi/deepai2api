@@ -73,7 +73,7 @@ USER_CREDIT_STATUS = "/api/user/get-credit-status"
 CHECKIN = "/api/user/checkin"
 
 # 候选端点：Better Auth 生态里建 key 的常见落点（GET 列表 / POST 新建）
-KEY_CANDIDATES: tuple[tuple[str, str], ...] = (
+_KEY_CANDIDATES_BASE: tuple[tuple[str, str], ...] = (
     ("/api/user/api-keys", "GET"),
     ("/api/user/api-keys", "POST"),
     ("/api/apikey", "GET"),
@@ -93,6 +93,25 @@ KEY_CANDIDATES: tuple[tuple[str, str], ...] = (
     ("/api/user/get-api-keys", "GET"),
     ("/api/user/get-api-keys", "POST"),
 )
+
+# 自动逆向升级：把 data/introspect/jevai-overlay.json 里新发现的"发 Key"端点
+# 并到候选列表最前面（只增不减；上游改版后不必改代码）。
+def _apply_overlay(base: tuple[tuple[str, str], ...]) -> tuple[tuple[str, str], ...]:
+    try:
+        import sys
+        from pathlib import Path as _Path
+
+        root = _Path(__file__).resolve().parents[2] / "revcache"
+        if str(root) not in sys.path:
+            sys.path.insert(0, str(root))
+        from revcache.adapters import merge_key_candidates  # type: ignore import-not-found
+
+        return merge_key_candidates("jevai", base)
+    except Exception:  # noqa: BLE001
+        return base
+
+
+KEY_CANDIDATES: tuple[tuple[str, str], ...] = _apply_overlay(_KEY_CANDIDATES_BASE)
 
 KEY_RE = re.compile(rf"{re.escape(KEY_PREFIX)}[A-Za-z0-9_\-]{{8,}}")
 CF_MARKERS = ("just a moment", "cf-browser-verification", "challenge-platform", "attention required")

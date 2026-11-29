@@ -1,0 +1,24 @@
+[Unit]
+Description=DeepAI gateway upstream drift watch (reverse-engineering + relay probe)
+Documentation=https://github.com/addxiaoyi/deepai2api/blob/main/docs/DRIFT.md
+After=network-online.target deepai-gateway.service
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=deepai
+Group=deepai
+WorkingDirectory=/opt/deepai2api
+EnvironmentFile=/etc/deepai2api/env
+Environment=NODE_ENV=production
+# --apply 只写 overlay（新增端点候选）；--probe-relay 打一次网关反代确认没断
+ExecStart=/usr/bin/env node scripts/rev-watch.mjs --apply --probe-relay --write
+# 有漂移时退出码为 1，systemd 记成 failed，方便 `systemctl --failed` 一眼看到
+SuccessExitStatus=0 1
+TimeoutStartSec=600
+
+NoNewPrivileges=true
+ProtectSystem=full
+ProtectHome=true
+PrivateTmp=true
+ReadWritePaths=/opt/deepai2api /var/lib/deepai2api

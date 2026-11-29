@@ -50,3 +50,47 @@ def build(query_name: str, **variables) -> dict:
         "variables": merged,
         "extensions": {"hash": template["hash"]},
     }
+
+
+def overlay_gql_ops() -> dict[str, list[str]]:
+    """上游快照里的 GraphQL operation 名单（自动逆向产出）。"""
+    try:
+        import sys
+        from pathlib import Path as _Path
+
+        root = _Path(__file__).resolve().parents[2] / "revcache"
+        if str(root) not in sys.path:
+            sys.path.insert(0, str(root))
+        from revcache.adapters import gql_ops  # type: ignore import-not-found
+
+        return gql_ops("poe")
+    except Exception:  # noqa: BLE001
+        return {"ops": [], "hashes": []}
+
+
+def _local_operation_names() -> list[str]:
+    """本文件里定义的 operation 名（用于和上游对比）。"""
+    import re as _re
+    from pathlib import Path as _Path
+
+    try:
+        text = _Path(__file__).read_text(encoding="utf-8")
+    except Exception:  # noqa: BLE001
+        return []
+    return sorted(set(_re.findall(r"(?:query|mutation)\s+([A-Za-z][A-Za-z0-9_]{2,48})", text)))
+
+
+def overlay_gql_diff() -> dict[str, list[str]]:
+    """本地模板 vs 上游快照：`missingUpstream` 非空说明模板要改。"""
+    try:
+        import sys
+        from pathlib import Path as _Path
+
+        root = _Path(__file__).resolve().parents[2] / "revcache"
+        if str(root) not in sys.path:
+            sys.path.insert(0, str(root))
+        from revcache.adapters import gql_diff  # type: ignore import-not-found
+
+        return gql_diff("poe", _local_operation_names())
+    except Exception:  # noqa: BLE001
+        return {"missingUpstream": [], "unknownLocal": []}

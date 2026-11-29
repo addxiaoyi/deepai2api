@@ -399,6 +399,177 @@ export class Registrations {
     return this.status();
   }
 
+  /**
+   * Google 登录路线：DeepAI 只对 Google/Apple 登录的账号开放（邮箱号会被
+   * `social_login_required` 拒），所以单独一条入口。
+   *
+   * 账号来源：账号文件（email:password[:totp]）、tempgmail 取号，或浏览器里已登录的
+   * Google 会话。网关这里只负责"起任务 + 收事件 + 入池"。
+   */
+  startGoogle(options = {}) {
+    return this.startSocial("google", options);
+  }
+
+  /**
+   * 社交登录注册（DeepAI 只认 Google / Apple）。
+   *
+   * @param {"google"|"apple"} provider
+   * @param {{accounts?: string[], count?: number, headless?: boolean, proxies?: string[],
+   *          timeoutSec?: number, accountsFile?: string, tempgmail?: boolean, pushUrl?: string, pushToken?: string}} options
+   */
+  startSocial(provider, options = {}) {
+    if (this.job?.status === "running") {
+      const error = new Error("已经有一轮注册在跑，先停止或等它结束。");
+      error.status = 409;
+      throw error;
+    }
+    if (!this.token) {
+      const error = new Error("网关没有管理口令，注册进程无法回推账号。用 --token 或 DEEPAI_GATEWAY_TOKEN 启动网关。");
+      error.status = 400;
+      throw error;
+    }
+    if (!existsSync(join(this.toolDir, this.spec.module, "cli.py"))) {
+      const error = new Error(`找不到注册工具：${this.toolDir}（可用 DEEPAI_REGISTER_DIR 指定）`);
+      error.status = 400;
+      throw error;
+    }
+
+    const accounts = (Array.isArray(options.accounts) ? options.accounts : [])
+      .map((line) => String(line).trim())
+      .filter(Boolean)
+      .slice(0, 200);
+    const proxies = (Array.isArray(options.proxies) ? options.proxies : [])
+      .map((p) => String(p).trim())
+      .filter(Boolean)
+      .slice(0, 20);
+
+    // 账号写成文件交给 worker，避免密码出现在命令行/进程列表里
+    let accountsFile = String(options.accountsFile ?? "").trim();
+    if (!accountsFile && accounts.length) {
+      const dir = join(this.dataDir ?? ".", provider === "apple" ? "apple" : "google");
+      mkdirSync(dir, { recursive: true });
+      accountsFile = join(dir, `accounts-${Date.now().toString(36)}.txt`);
+      writeFileSync(accountsFile, accounts.join("\n") + "\n", { mode: 0o600 });
+    }
+    if (!accountsFile && !options.tempgmail) {
+      const error = new Error("没有 Google 账号来源：传 accounts[]、accountsFile，或 tempgmail=true。");
+      error.status = 400;
+      throw error;
+    }
+
+    // 两条社交路线共用一个控制器，差异只在"用哪个 worker / 哪个子命令"
+    const social =
+      provider === "apple"
+        ? {
+            toolDir: process.env.APPLE_REGISTER_DIR || join(repoRoot, "tools", "apple-reg"),
+            module: "apple_reg",
+            subcommand: [],
+            label: "apple",
+          }
+        : {
+            toolDir: process.env.DEEPAI_REGISTER_DIR || join(repoRoot, "tools", "deepai-reg"),
+            module: this.spec.module,
+            subcommand: ["google"],
+            label: "google",
+          };
+    const toolMissing = !existsSync(join(social.toolDir, social.module, "cli.py"));
+    if (toolMissing) {
+      const error = new Error(`找不到 ${social.label} worker：${social.toolDir}（可用 APPLE_REGISTER_DIR / DEEPAI_REGISTER_DIR 指定）`);
+      error.status = 400;
+      throw error;
+    }
+    const args = [
+      "-m",
+      social.module,
+      ...social.subcommand,
+      "run",
+      "--out",
+      join(this.dataDir ?? ".", `${social.label}-out`),
+      "--push-url",
+      `http://127.0.0.1:${this.port}`,
+      "--push-token",
+      this.token,
+    ];
+    if (accountsFile) args.push("--accounts-file", accountsFile);
+    if (options.tempgmail) args.push("--tempgmail");
+    if (options.headless === false) args.push("--headful");
+    if (options.timeoutSec) args.push("--timeout", String(Number(options.timeoutSec)));
+    for (const proxy of proxies) args.push("--proxy", proxy);
+
+    this.job = {
+      id: `${provider === "apple" ? "apple" : "gmail"}-${Date.now().toString(36)}`,
+      mode: provider === "apple" ? "apple" : "google",
+      provider: provider === "apple" ? "apple" : "google",
+      worker: social.toolDir,
+      status: "running",
+      startedAt: new Date().toISOString(),
+      finishedAt: null,
+      requested: accounts.length || Number(options.count ?? 1),
+      created: 0,
+      failed: 0,
+      settled: 0,
+      pushed: 0,
+      attempts: 0,
+      accountsFile: accountsFile || "",
+      lines: [],
+      summary: null,
+      exitCode: null,
+      error: null,
+    };
+    this._persist();
+    this.log("info", `register(${social.label}): starting ${this.job.requested} account(s)`);
+
+    const child = spawn(this.python, args, {
+      cwd: social.toolDir,
+      env: { ...process.env, PYTHONUTF8: "1", PYTHONIOENCODING: "utf-8", PYTHONUNBUFFERED: "1" },
+      windowsHide: true,
+    });
+    this.child = child;
+    this.job.pid = child.pid;
+
+    let buffer = "";
+    child.stdout.setEncoding("utf8");
+    child.stdout.on("data", (chunk) => {
+      buffer += chunk;
+      let index;
+      while ((index = buffer.indexOf("\n")) !== -1) {
+        const line = buffer.slice(0, index).trim();
+        buffer = buffer.slice(index + 1);
+        if (!line) continue;
+        try {
+          this._event(JSON.parse(line));
+        } catch {
+          this._line("debug", line);
+        }
+      }
+    });
+    child.stderr.setEncoding("utf8");
+    child.stderr.on("data", (chunk) => {
+      for (const line of String(chunk).split(/\r?\n/)) {
+        if (line.trim()) this._line("debug", line.trim());
+      }
+    });
+
+    const finish = (status, extra = {}) => {
+      if (!this.job || this.job.status !== "running") return;
+      this.job.status = status;
+      this.job.finishedAt = new Date().toISOString();
+      Object.assign(this.job, extra);
+      if (status !== "done") this._line("warn", `worker 退出：${status}`);
+      this._persist();
+      this.child = null;
+      this.log("info", `register(${social.label}): ${status} (${this.job.created ?? 0} created)`);
+    };
+
+    child.on("error", (error) => {
+      this._line("error", `无法启动 Python：${error.message}`);
+      finish("failed", { error: error.message });
+    });
+    child.on("close", (code) => finish(code === 0 ? "done" : "failed", { exitCode: code }));
+
+    return this.status();
+  }
+
   stop() {
     if (!this.child || this.job?.status !== "running") {
       return { ok: true, stopped: false, ...this.status() };

@@ -36,6 +36,19 @@
 	let importKey = '';
 	let revealed = '';
 
+	const kindLabel = (kind: string) => {
+		switch (kind) {
+			case 'registrar':
+				return '注册机';
+			case 'gpu-pool':
+				return 'GPU 池';
+			case 'session-pool':
+				return '会话池';
+			default:
+				return '反代线';
+		}
+	};
+
 	const list = (value: string) =>
 		String(value ?? '')
 			.split(/[\s,]+/)
@@ -47,7 +60,8 @@
 			const r = await getLinesOverview(token());
 			lines = r?.lines ?? [];
 			if (current && !lines.some((line) => line.id === current)) current = '';
-			if (!current && lines.length) current = initial || lines[0].id;
+			if (!current && lines.length) current = initial || hashLine() || lines[0].id;
+			syncHash(current);
 		} catch (e: any) {
 			lines = [];
 			toast.error(e?.message ?? '读取线列表失败');
@@ -74,9 +88,24 @@
 		}
 	}
 
+	// 每条线一个独立地址：`#/pools/<id>`。这样"号池"不再是 deepai 设置页里的内嵌块，
+	// 而是可以被侧边栏直接指向、被收藏、被分享的独立页面。
+	function syncHash(id: string) {
+		if (typeof window === 'undefined') return;
+		const target = id ? `#/pools/${id}` : '#/pools';
+		if (window.location.hash !== target) window.history.replaceState(null, '', target);
+	}
+
+	function hashLine(): string {
+		if (typeof window === 'undefined') return '';
+		const match = /^#\/pools\/([a-z0-9_-]+)$/i.exec(window.location.hash || '');
+		return match ? match[1] : '';
+	}
+
 	async function select(id: string) {
 		if (id === current) return;
 		current = id;
+		syncHash(id);
 		busy = 'switch';
 		await loadLine(id);
 		busy = '';
@@ -262,6 +291,9 @@
 		{:else}
 			<div class="mb-3 flex flex-wrap items-center gap-2">
 				<div class="text-sm font-medium">{active.name}</div>
+				<span class="rounded bg-gray-100 px-1.5 py-0.5 text-[10px] text-gray-600 dark:bg-gray-800 dark:text-gray-300">
+					{kindLabel(active.kind)}
+				</span>
 				<span class={badge(active.running, active.running ? '注册中' : '空闲')}>
 					{status?.job?.status ?? '空闲'}
 				</span>
@@ -272,7 +304,23 @@
 				{#if active.freeSuffix}<span class="text-[11px] text-gray-500">免费后缀 {active.freeSuffix}</span>{/if}
 			</div>
 
-			<div class="mb-3 grid grid-cols-2 gap-2 text-xs md:grid-cols-4">
+			{#if active.kind && active.kind !== 'openai-relay'}
+				<div class="mb-3 rounded border border-dashed border-gray-300 p-3 text-xs text-gray-600 dark:border-gray-700 dark:text-gray-300">
+					<div class="mb-1 font-medium">这条线不是 OpenAI 兼容反代线（{kindLabel(active.kind)}）</div>
+					<div class="mb-2">
+						{active.kind === 'registrar'
+							? '它是"注册机"：账号池 + 浏览器/协议注册，产出凭据后由别的线消费。'
+							: active.kind === 'gpu-pool'
+								? '它是 GPU 资源池：换取实例与算力券，没有 /v1 反代面。'
+								: '它是会话池：复用已登录会话转发，不产出 API Key。'}
+					</div>
+					{#if active.adminPath}
+						<div class="text-[11px] text-gray-500">管理面：<code>{active.adminPath}</code></div>
+					{/if}
+				</div>
+			{/if}
+
+			<div class="mb-3 grid grid-cols-2 gap-2 text-xs md:grid-cols-4" class:hidden={active.kind && active.kind !== 'openai-relay'}>
 				<label class="flex flex-col gap-1">
 					<span class="text-gray-500">数量</span>
 					<input type="number" min="1" bind:value={count} class="rounded border px-2 py-1 dark:bg-gray-900" />

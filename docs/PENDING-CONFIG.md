@@ -1,33 +1,70 @@
 # 待配置项（自动生成）
 
-> 生成于 2026-11-26T15:32:50.035Z　命令：`node scripts/pending.mjs md`
-> 共 19 项：open 11 / blocked 5 / solved 3
+> 生成于 2026-11-27T13:00:08.553Z　命令：`node scripts/pending.mjs md`
+> 共 23 项：open 15 / blocked 5 / solved 3
 
 判定：`open` = 只缺配置（填环境变量就能跑）；`blocked` = 需要登录态抓一次端点；`solved` = 代码已实现，运行时按需取票据。
 
 | # | 项 | 线 | 类型 | 状态 | 缺的变量 |
 | --- | --- | --- | --- | --- | --- |
-| 1 | 域名邮箱（catch-all + IMAP） | all | credential | 🟡 open | `LINE_MAIL_DOMAIN` `LINE_IMAP_HOST` `LINE_IMAP_USER` `LINE_IMAP_PASSWORD` |
-| 2 | Agnes 发码的腾讯云验证码（ticket + randstr） | agnes | service | ✅ solved | `LINE_CAPTCHA_TICKET` `LINE_CAPTCHA_RANDSTR` |
-| 3 | Cerebras 建 Key 端点的真实语义 | cerebras | endpoint | ⛔ blocked | `CEREBRAS_SESSION_COOKIE` `CEREBRAS_API_KEY` |
-| 4 | UnoRouter 发 Key 端点 | unorouter | endpoint | ✅ solved | `UNOROUTER_SESSION_COOKIE` |
-| 5 | OpenCode Zen 发 Key 路径 | opencode-zen | endpoint | ⛔ blocked | `OPENCODE_API_KEY` |
-| 6 | Requesty 发 Key 路径 | requesty | endpoint | ⛔ blocked | `REQUESTY_API_KEY` |
-| 7 | JEV AI 发 Key 路径 | jevai | endpoint | ⛔ blocked | `JEVAIS_API_KEY` |
-| 8 | AMD 账号登录态（cookie / Bearer） | amd | credential | 🟡 open | `AMD_SESSION_COOKIE` `AMD_ACCESS_TOKEN` |
-| 9 | AMD 课程考试的交卷字段 | amd | endpoint | ✅ solved | `AMD_SESSION_COOKIE` |
-| 10 | 算力券兑换的 body 字段 | amd | endpoint | 🟡 open | `AMD_SESSION_COOKIE` |
-| 11 | Token Factory（免费模型）的数据接口 | amd | endpoint | 🟡 open | `AMD_SESSION_COOKIE` |
-| 12 | AMD 开发者云额度审批 | amd | credential | ⛔ blocked | `AMD_CREDIT_APPROVED` |
-| 13 | Clever AI 的 App Check token | cleverai | credential | 🟡 open | `CLEVERAI_APPCHECK_TOKEN` |
-| 14 | Gitee AI 访问令牌 | giteeai | credential | 🟡 open | `GITEEAI_TOKEN` |
-| 15 | ProxyScrape 的 Turnstile | proxyscrape | service | 🟡 open | `PROXYSCRAPE_CAPTCHA_PROVIDER` `PROXYSCRAPE_CAPTCHA_KEY` `CAPTCHA_SOLVER_URL` |
-| 16 | Turnstile 求解器运行环境 | all | service | 🟡 open | `CAPTCHA_SOLVER_URL` |
-| 17 | 注册用出口代理（一出口一号） | all | config | 🟡 open | `LINE_PROXY_LIST` `PROXYSCRAPE_PUBLIC_BASE` |
-| 18 | 网关对外地址（订阅链接 / 接入信息） | all | config | 🟡 open | `DEEPAI_PUBLIC_BASE` |
-| 19 | 网关管理口令 | all | credential | 🟡 open | `DEEPAI_GATEWAY_TOKEN` |
+| 1 | Apple ID 注册要的手机号 + 短信通道 | apple | credential | 🟡 open | `SMS_API_KEY` `APPLE_SIGNUP_PHONE` |
+| 2 | Apple 会话 + 机器人评估令牌 | apple | endpoint | 🟡 open | `APPLE_SESSION_COOKIES` `APPLE_BOT_HEADERS` |
+| 3 | 可登录 Google 的账号来源 | deepai | credential | 🟡 open | `GOOGLE_ACCOUNTS_FILE` |
+| 4 | Google 登录风控（指纹/2FA/验证码） | deepai | service | 🟡 open | `CAPTCHA_SOLVER_URL` |
+| 5 | 域名邮箱（catch-all + IMAP） | all | credential | 🟡 open | `LINE_MAIL_DOMAIN` `LINE_IMAP_HOST` `LINE_IMAP_USER` `LINE_IMAP_PASSWORD` |
+| 6 | Agnes 发码的腾讯云验证码（ticket + randstr） | agnes | service | ✅ solved | `LINE_CAPTCHA_TICKET` `LINE_CAPTCHA_RANDSTR` |
+| 7 | Cerebras 建 Key 端点的真实语义 | cerebras | endpoint | ⛔ blocked | `CEREBRAS_SESSION_COOKIE` `CEREBRAS_API_KEY` |
+| 8 | UnoRouter 发 Key 端点 | unorouter | endpoint | ✅ solved | `UNOROUTER_SESSION_COOKIE` |
+| 9 | OpenCode Zen 发 Key 路径 | opencode-zen | endpoint | ⛔ blocked | `OPENCODE_API_KEY` |
+| 10 | Requesty 发 Key 路径 | requesty | endpoint | ⛔ blocked | `REQUESTY_API_KEY` |
+| 11 | JEV AI 发 Key 路径 | jevai | endpoint | ⛔ blocked | `JEVAIS_API_KEY` |
+| 12 | AMD 账号登录态（cookie / Bearer） | amd | credential | 🟡 open | `AMD_SESSION_COOKIE` `AMD_ACCESS_TOKEN` |
+| 13 | AMD 课程考试的交卷字段 | amd | endpoint | ✅ solved | `AMD_SESSION_COOKIE` |
+| 14 | 算力券兑换的 body 字段 | amd | endpoint | 🟡 open | `AMD_SESSION_COOKIE` |
+| 15 | Token Factory（免费模型）的数据接口 | amd | endpoint | 🟡 open | `AMD_SESSION_COOKIE` |
+| 16 | AMD 开发者云额度审批 | amd | credential | ⛔ blocked | `AMD_CREDIT_APPROVED` |
+| 17 | Clever AI 的 App Check token | cleverai | credential | 🟡 open | `CLEVERAI_APPCHECK_TOKEN` |
+| 18 | Gitee AI 访问令牌 | giteeai | credential | 🟡 open | `GITEEAI_TOKEN` |
+| 19 | ProxyScrape 的 Turnstile | proxyscrape | service | 🟡 open | `PROXYSCRAPE_CAPTCHA_PROVIDER` `PROXYSCRAPE_CAPTCHA_KEY` `CAPTCHA_SOLVER_URL` |
+| 20 | Turnstile 求解器运行环境 | all | service | 🟡 open | `CAPTCHA_SOLVER_URL` |
+| 21 | 注册用出口代理（一出口一号） | all | config | 🟡 open | `LINE_PROXY_LIST` `PROXYSCRAPE_PUBLIC_BASE` |
+| 22 | 网关对外地址（订阅链接 / 接入信息） | all | config | 🟡 open | `DEEPAI_PUBLIC_BASE` |
+| 23 | 网关管理口令 | all | credential | 🟡 open | `DEEPAI_GATEWAY_TOKEN` |
 
 ## 逐项说明
+
+### Apple ID 注册要的手机号 + 短信通道（apple-signup-phone）
+
+- 线：`apple`　类型：credential　状态：**open**
+- 不配会怎样：Apple 创建账号强制手机验证；没有号码/SMS 通道就只能用买来的号（常见 -20209 被锁）
+- 相关变量：`SMS_API_KEY`、`APPLE_SIGNUP_PHONE`
+- 怎么补：\`apple_reg signup\` 先跑 capability() 报缺什么；补齐方式：\n  1) 自有号码：\`--phone +1555… --phone-code 123456\`（manual）\n  2) 接码平台：\`--sms-provider 5sim --sms-key …\` 或 \`--sms-provider sms-activate\`
+- 实测证据：实测 POST /account/security/verify/phone → 401（要会话）；/account/complete 无会话回 200 空 body
+
+### Apple 会话 + 机器人评估令牌（apple-signup-session）
+
+- 线：`apple`　类型：endpoint　状态：**open**
+- 不配会怎样：没有 cookie/scnt 与 X-Apple-* 头，创建流程三个端点全回空 body，看起来像「成功」其实是拒绝
+- 相关变量：`APPLE_SESSION_COOKIES`、`APPLE_BOT_HEADERS`
+- 怎么补：浏览器打开 appleid.apple.com/account → DevTools 复制 cookie（scnt/aasp）与请求头中的 X-Apple-* →
+  \`apple_reg signup --cookies '{"scnt":"…"}' --bot-headers '{"X-Apple-Id-Session-Id":"…"}'\`
+- 实测证据：空 body 探活：validate/password 403、complete 200、verify/phone 401，全部 emptyBody=true
+
+### 可登录 Google 的账号来源（deepai-google-accounts）
+
+- 线：`deepai`　类型：credential　状态：**open**
+- 不配会怎样：DeepAI 邮箱号一律 social_login_required，只有 Google/Apple 号能进池；没有 Gmail 账号就扩不了池
+- 相关变量：`GOOGLE_ACCOUNTS_FILE`
+- 怎么补：准备 `email:password[:totp_secret]` 文本（自有号 / 已购号 / 服务商发的号）→\n`python -m deepai_reg google run --accounts-file google-accounts.txt --push-url … --push-token …`；\n或走网关 `POST /api/admin/register/social {accounts:[…]}`（会落成 0600 临时文件）
+- 实测证据：实测邮箱号返回 {"detail":"social_login_required"}；desktop_auth 是 loopback+PKCE，Google 登录成功后可换 api_key
+
+### Google 登录风控（指纹/2FA/验证码）（deepai-google-risk）
+
+- 线：`deepai`　类型：service　状态：**open**
+- 不配会怎样：同一出口批量登录 Google 会触发 blocked/captcha/2FA；这三类都会让整批停住
+- 相关变量：`CAPTCHA_SOLVER_URL`
+- 怎么补：1) 一出口一号（`--proxy` 逐号轮换，别并发）\n2) 2FA 号在账号文件里带 totp_secret，worker 自动算码（需 pip install pyotp）\n3) captcha 类可接本地求解器 `tools/captcha-solver`（CAPTCHA_SOLVER_URL）
+- 实测证据：worker 已把失败分成 google_blocked / google_captcha / google_2fa / google_login_failed / google_code_missing
 
 ### 域名邮箱（catch-all + IMAP）（mail-domain）
 

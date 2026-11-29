@@ -52,6 +52,21 @@ import {
 } from "./jevai-pool.mjs";
 import { JevaiRegistrations } from "./jevai-register.mjs";
 import { LINE as AMD_LINE, instanceSummary as amdInstanceSummary } from "./amd-pool.mjs";
+import { KILO_LINE } from "./kilo-pool.mjs";
+import {
+  REGISTRAR_IDS,
+  REGISTRAR_SPECS,
+  maskRegistrarAccount,
+  registrarPoolAt,
+  registrarSummary,
+} from "./registrar-pool.mjs";
+import {
+  LINE as QUICKWORK_LINE,
+  at as quickworkPoolAt,
+  forward as quickworkForward,
+  probeSession as quickworkProbe,
+  sessionSummary as quickworkSummary,
+} from "./quickwork-pool.mjs";
 import { JevaiRelay, explainUpstreamError } from "./jevai-relay.mjs";
 import {
   LinePool,
@@ -389,6 +404,7 @@ export function createGateway({ config, lane, store, scheduler, log = () => {} }
       envPrefix: "AGNES_",
       note: "无限期免费、不限 token、约 20 RPM",
     }),
+    KILO_LINE,
     defineLine({
       id: "cerebras",
       name: "Cerebras",
@@ -452,7 +468,28 @@ export function createGateway({ config, lane, store, scheduler, log = () => {} }
   ];
 
   // 审计脚本按**字面量**核对这张表（scripts/check-loop.mjs），改动时保持同步。
+  // 注册机管理面（字面量：scripts/check-loop.mjs 按字符串核对，改路由时保持同步）
+  const REGISTRAR_ROUTE_LITERALS = {
+    aws: [
+      "/api/admin/registrars/aws/status",
+      "/api/admin/registrars/aws/pool",
+      "/api/admin/registrars/aws/pool/import",
+      "/api/admin/registrars/aws/pool/export",
+      "/api/admin/registrars/aws/probe",
+    ],
+    apple: [
+      "/api/admin/registrars/apple/status",
+      "/api/admin/registrars/apple/pool",
+      "/api/admin/registrars/apple/pool/import",
+      "/api/admin/registrars/apple/pool/export",
+      "/api/admin/registrars/apple/probe",
+    ],
+  };
   const LINE_ROUTE_LITERALS = {
+    kilo: {
+      relay: "/kilo/v1/",
+      admin: ["/api/admin/kilo/status", "/api/admin/kilo/pool/import", "/api/admin/kilo/pool/export"],
+    },
     agnes: {
       relay: "/agnes/v1/",
       admin: ["/api/admin/agnes/status", "/api/admin/agnes/pool/import", "/api/admin/agnes/pool/export"],
@@ -533,6 +570,28 @@ export function createGateway({ config, lane, store, scheduler, log = () => {} }
       log("info", `amd 入池 ${account.email}（池内 ${amdPool.size}，积分 ${account.credits?.points ?? "?"}）`);
     },
   });
+
+  /**
+   * AWS Quick：SSO 专属、无注册入口，池化的是"已登录会话"（instance token + 本地 outpost）。
+   * 逆向与结论见 docs/QUICKWORK-REVERSE.md。
+   */
+  const quickworkPool = quickworkPoolAt(config.dataDir, {
+    log: (level, message) => log(level === "warn" ? "warn" : "info", message),
+  });
+
+  /**
+   * 注册机账号池：aws / apple（后续可加 chatgpt、grok）。
+   * 存的是"注册出来的账号"，不是可直接调用的 Key —— 所以 schema 独立。
+   */
+  const registrarPools = new Map();
+  for (const id of REGISTRAR_IDS) {
+    registrarPools.set(
+      id,
+      registrarPoolAt(id, config.dataDir, {
+        log: (level, message) => log(level === "warn" ? "warn" : "info", message),
+      }),
+    );
+  }
 
   // 代理订阅：给手机/路由器这类"不方便填管理口令"的设备用的只读链接
   const publicBase = String(config.publicBase ?? "").replace(/\/+$/, "");
@@ -1417,6 +1476,28 @@ export function createGateway({ config, lane, store, scheduler, log = () => {} }
       } catch (cause) {
         return sendJson(res, cause.status ?? 400, errorBody(cause.message, "invalid_request_error", "register_error"));
       }
+    }
+
+    /* --------------------------------------- DeepAI Google 登录路线（社交号） */
+    // DeepAI 只对 Google/Apple 登录账号开放：邮箱号会 social_login_required。
+    if (path === "/api/admin/register/social" && req.method === "POST") {
+      let body = {};
+      try {
+        body = await readJson(req);
+      } catch (cause) {
+        return fail(res, cause);
+      }
+      const provider = String(body.provider ?? "google").toLowerCase() === "apple" ? "apple" : "google";
+      try {
+        return sendJson(res, 202, { ok: true, provider, ...registrations.startSocial(provider, body) });
+      } catch (cause) {
+        return fail(res, cause);
+      }
+    }
+
+    if (path === "/api/admin/register/social/status" && req.method === "GET") {
+      const status = registrations.status();
+      return sendJson(res, 200, { ok: true, mode: status.job?.mode ?? "", ...status });
     }
 
     if (path === "/api/admin/register/stop" && req.method === "POST") {
@@ -2445,12 +2526,13 @@ export function createGateway({ config, lane, store, scheduler, log = () => {} }
     if (path === "/api/admin/lines" && req.method === "GET") {
       return sendJson(res, 200, {
         ok: true,
-        lines: OPENAI_LINES.map((line) => {
+        lines: [...OPENAI_LINES.map((line) => {
           const pool = linePools.get(line.id);
           const registrations = lineRegs.get(line.id);
           return {
             id: line.id,
             name: line.name,
+            kind: "openai-relay",
             schema: line.schema,
             apiBase: line.apiBase,
             relayPrefix: line.relayPrefix,
@@ -2475,6 +2557,60 @@ export function createGateway({ config, lane, store, scheduler, log = () => {} }
               : null,
           };
         }),
+          // ---- 非 OpenAI 兼容线：也在侧边栏独立成页，不挤在 DeepAI 里 ----
+          {
+            id: "amd",
+            name: "AMD 开发者云",
+            kind: "gpu-pool",
+            schema: AMD_LINE.schema,
+            relayPrefix: "",
+            keyPrefix: "",
+            models: [],
+            adminPath: "/api/admin/amd",
+            stats: amdPool.stats(),
+            running: amdRegistrations.job?.status === "running",
+            job: amdRegistrations.job ?? null,
+          },
+          {
+            id: "quickwork",
+            name: "AWS Quick（会话中继）",
+            kind: "session-pool",
+            schema: QUICKWORK_LINE.schema,
+            relayPrefix: "/quickwork/v1/",
+            keyPrefix: "",
+            models: [],
+            adminPath: "/api/admin/quickwork",
+            stats: quickworkPool.stats(),
+            running: false,
+            job: null,
+          },
+          {
+            id: "aws",
+            name: "AWS 账号注册机",
+            kind: "registrar",
+            schema: "",
+            relayPrefix: "",
+            keyPrefix: "",
+            models: [],
+            adminPath: "/api/admin/registrars/aws",
+            stats: registrarPools.get("aws") ? registrarSummary(registrarPools.get("aws")) : { accounts: 0, withKey: 0 },
+            running: false,
+            job: null,
+          },
+          {
+            id: "apple",
+            name: "Apple ID / iCloud",
+            kind: "registrar",
+            schema: "",
+            relayPrefix: "",
+            keyPrefix: "",
+            models: [],
+            adminPath: "/api/admin/registrars/apple",
+            stats: registrarPools.get("apple") ? registrarSummary(registrarPools.get("apple")) : { accounts: 0, withKey: 0 },
+            running: false,
+            job: null,
+          },
+        ].filter(Boolean),
       });
     }
 
@@ -2729,6 +2865,215 @@ export function createGateway({ config, lane, store, scheduler, log = () => {} }
       } catch (cause) {
         return fail(res, cause);
       }
+    }
+
+    /* ------------------------------------------- 注册机（aws / apple / …） */
+    const registrarMatch = /^\/api\/admin\/registrars\/([a-z0-9_-]+)(\/.*)?$/.exec(path);
+    if (registrarMatch && REGISTRAR_SPECS[registrarMatch[1]]) {
+      const id = registrarMatch[1];
+      const rest = registrarMatch[2] ?? "";
+      const spec = REGISTRAR_SPECS[id];
+      const pool = registrarPools.get(id);
+      const workerDir = join(process.cwd(), spec.toolDir);
+      const workerPresent = existsSync(join(workerDir, spec.pyModule, "cli.py"));
+
+      if (rest === "" || rest === "/status") {
+        return sendJson(res, 200, {
+          ok: true,
+          line: id,
+          kind: "registrar",
+          schema: spec.schema,
+          name: spec.name,
+          note: spec.note,
+          docs: spec.docs,
+          worker: { dir: spec.toolDir, module: spec.pyModule, present: workerPresent },
+          stats: registrarSummary(pool),
+          pool: pool.stats(),
+        });
+      }
+
+      if (rest === "/pool" && req.method === "GET") {
+        const limit = Math.min(500, Math.max(1, Number(params.get("limit") ?? 200)));
+        return sendJson(res, 200, {
+          ok: true,
+          schema: spec.schema,
+          stats: registrarSummary(pool),
+          accounts: pool.accounts.slice(-limit).map(maskRegistrarAccount),
+        });
+      }
+
+      if (rest === "/pool/import" && req.method === "POST") {
+        let body;
+        try {
+          body = await readJson(req);
+        } catch (cause) {
+          return fail(res, cause);
+        }
+        const email = String(body.email ?? "").trim();
+        if (!email || !email.includes("@")) {
+          return sendJson(res, 400, errorBody("需要 email。", "invalid_request_error", "bad_request"));
+        }
+        const { account, created } = pool.add({
+          email,
+          name: String(body.label ?? email).trim(),
+          password: String(body.password ?? ""),
+          totp_secret: String(body.totp ?? body.totpSecret ?? ""),
+          phone: String(body.phone ?? ""),
+          metadata1: String(body.metadata1 ?? ""),
+          apiKey: String(body.apiKey ?? ""),
+          region: String(body.region ?? ""),
+          status: String(body.status ?? "active"),
+          engine: "registrar-import",
+        });
+        return sendJson(res, created ? 201 : 200, {
+          ok: true,
+          created,
+          account: maskRegistrarAccount(account),
+          stats: registrarSummary(pool),
+        });
+      }
+
+      if (rest === "/pool/export" && (req.method === "POST" || req.method === "GET")) {
+        const format = String(params.get("format") ?? "jsonl");
+        const stamp = new Date().toISOString().replace(/[:.]/g, "-");
+        const file = join(config.dataDir, "exports", `registrar-${id}-${stamp}.${format === "keys" ? "txt" : "jsonl"}`);
+        const result = pool.exportTo(file, { format: format === "keys" ? "keys" : "jsonl" });
+        return sendJson(res, 200, { ok: true, ...result, format });
+      }
+
+      if (rest === "/probe" && req.method === "POST") {
+        // 能力探针：不下网络请求，只报"这条线现在缺什么"
+        const capability = [];
+        if (!workerPresent) capability.push(`缺少 worker：${spec.toolDir}`);
+        if (id === "aws") {
+          capability.push("需要邮箱 OTP 通道（--mail / --imap-*）");
+          capability.push("需要 AMS captcha token（浏览器向导产生）");
+          capability.push("需要手机号（--phone）");
+        }
+        if (id === "apple") capability.push("需要 TOTP secret 过 2FA（账号已带）");
+        return sendJson(res, 200, { ok: true, line: id, workerPresent, capability, docs: spec.docs });
+      }
+
+      return sendJson(res, 404, errorBody(`未知注册机路径：${rest}`, "invalid_request_error", "not_found"));
+    }
+
+    /* ------------------------------------------ AWS Quick（会话中继，无注册） */
+    if (path === "/api/admin/quickwork/status" && req.method === "GET") {
+      return sendJson(res, 200, {
+        ok: true,
+        line: QUICKWORK_LINE.id,
+        kind: QUICKWORK_LINE.kind,
+        signupAvailable: false,
+        outpostDefault: QUICKWORK_LINE.apiBase,
+        pool: quickworkPool.stats(),
+        sessions: quickworkSummary(quickworkPool),
+        note: "quick.aws.com 是 ServiceNow SSO 入口，没有注册出口；只能复用已登录会话",
+      });
+    }
+
+    if (path === "/api/admin/quickwork/pool" && req.method === "GET") {
+      const limit = Math.min(500, Math.max(1, Number(params.get("limit") ?? 200)));
+      return sendJson(res, 200, {
+        ok: true,
+        schema: QUICKWORK_LINE.schema,
+        stats: quickworkPool.stats(),
+        sessions: quickworkSummary(quickworkPool),
+        accounts: quickworkPool.accounts.slice(-limit).map(maskQuickworkSession),
+      });
+    }
+
+    if (path === "/api/admin/quickwork/pool/import" && req.method === "POST") {
+      let body;
+      try {
+        body = await readJson(req);
+      } catch (cause) {
+        return fail(res, cause);
+      }
+      const token = String(body.apiKey ?? body.token ?? "").trim();
+      const outpost = String(body.outpost ?? QUICKWORK_LINE.apiBase).trim() || QUICKWORK_LINE.apiBase;
+      if (!token) {
+        return sendJson(res, 400, errorBody("需要 token（Quick 的 instance token）。", "invalid_request_error", "bad_request"));
+      }
+      const { account, created } = quickworkPool.add({
+        email: String(body.email ?? body.label ?? "quick-session").trim(),
+        name: String(body.label ?? body.email ?? "quick-session").trim(),
+        apiKey: token,
+        outpost,
+        engine: "session-import",
+      });
+      return sendJson(res, created ? 201 : 200, {
+        ok: true,
+        created,
+        session: maskQuickworkSession(account),
+        pool: quickworkPool.stats(),
+      });
+    }
+
+    if (path === "/api/admin/quickwork/pool/export" && (req.method === "POST" || req.method === "GET")) {
+      const format = String(params.get("format") ?? "tokens");
+      const stamp = new Date().toISOString().replace(/[:.]/g, "-");
+      const file = resolve(config.dataDir, "exports", `quickwork-${stamp}.${format === "json" ? "jsonl" : "txt"}`);
+      const result = quickworkPool.exportTo(file, { format: format === "json" ? "jsonl" : "keys" });
+      return sendJson(res, 200, { ok: true, ...result, format });
+    }
+
+    if (path === "/api/admin/quickwork/test" && req.method === "POST") {
+      let body = {};
+      try {
+        body = await readJson(req);
+      } catch {
+        body = {};
+      }
+      const label = String(body.label ?? "").trim();
+      const targets = label ? quickworkPool.accounts.filter((a) => a.name === label || a.email === label) : quickworkPool.accounts;
+      if (!targets.length) {
+        return sendJson(res, 400, errorBody("池里没有匹配的会话。", "invalid_request_error", "no_session"));
+      }
+      const results = [];
+      for (const account of targets) {
+        const info = await quickworkProbe(account);
+        quickworkPool.recordResult(account.id, { ok: info.ok, error: info.ok ? null : "outpost/token 不可用" });
+        results.push({ label: account.name, ...info });
+      }
+      return sendJson(res, 200, { ok: results.some((r) => r.ok), results, pool: quickworkPool.stats() });
+    }
+
+    /* ------------------------------------------- 上游漂移 / 自动逆向（只读） */
+    // 定时任务（scripts/rev-watch.mjs）把快照 / diff / overlay 写进 <data>/introspect/，
+    // 这里只做只读展示：面板与外部监控不用登机器就能看到"上游改没改、反代要不要跟"。
+    if (path === "/api/admin/introspect" && req.method === "GET") {
+      const dir = join(config.dataDir, "introspect");
+      const readJson = (name) => {
+        try {
+          const file = join(dir, name);
+          if (!existsSync(file)) return null;
+          return JSON.parse(readFileSync(file, "utf8"));
+        } catch {
+          return null;
+        }
+      };
+      const wanted = String(params.get("line") ?? "").trim();
+      const known = ["jevai", "agnes", "amd", "cleverai", "gabai", "opencode", "requesty", "unorouter", "proxyscrape"];
+      const rows = (wanted ? [wanted] : known).map((id) => {
+        const snap = readJson(`${id}.json`);
+        const drift = readJson(`${id}-drift.json`);
+        const overlay = readJson(`${id}-overlay.json`);
+        return {
+          line: id,
+          snapshotAt: snap?.at ?? null,
+          counts: snap?.counts ?? null,
+          changed: Boolean(drift?.diff?.changed),
+          actions: (drift?.actions ?? []).map((a) => ({ kind: a.kind, auto: a.auto, reason: a.reason })),
+          applied: drift?.applied ?? null,
+          candidates: overlay?.candidates ?? [],
+        };
+      });
+      return sendJson(res, 200, {
+        ok: true,
+        dir,
+        lines: rows,
+        drifted: rows.filter((row) => row.changed).map((row) => row.line),
+      });
     }
 
     if (path === "/api/admin/exchange" && req.method === "POST") {
@@ -3090,6 +3435,52 @@ export function createGateway({ config, lane, store, scheduler, log = () => {} }
     const limited = enforceKeyLimits(auth);
     if (limited) return sendJson(res, limited.status, limited.body, limited.headers);
 
+    // AWS Quick 会话中继：/quickwork/v1/* → 该会话自己的本地 outpost
+    if (path.startsWith("/quickwork/v1/")) {
+      const gate = authorizeApi(req, url);
+      if (!gate.ok) {
+        return sendJson(
+          res,
+          401,
+          errorBody("缺少 API Key。用管理台创建的 sk-dcg-… 作为 Bearer Token。", "invalid_request_error", "invalid_api_key"),
+        );
+      }
+      const account = quickworkPool.pick();
+      if (!account) {
+        return sendJson(res, 503, errorBody("没有可用的 Quick 会话：先导入 instance token。", "upstream_error", "no_session"));
+      }
+      let body = null;
+      if (req.method !== "GET" && req.method !== "HEAD") {
+        try {
+          body = Buffer.from(await readBody(req));
+        } catch (cause) {
+          return fail(res, cause);
+        }
+      }
+      let response;
+      try {
+        response = await quickworkForward({
+          account,
+          req,
+          path: `/${path.slice("/quickwork/v1/".length)}`,
+          body,
+          headers: req.headers,
+        });
+      } catch (cause) {
+        quickworkPool.recordResult(account.id, { ok: false, error: `transport: ${cause.message}` });
+        return fail(res, cause);
+      }
+      const blamed = [401, 403].includes(response.status) || response.status >= 500;
+      quickworkPool.recordResult(account.id, { ok: !blamed });
+      const text = await response.text().catch(() => "");
+      res.writeHead(response.status, {
+        "Content-Type": response.headers.get("content-type") ?? "application/json",
+        "Cache-Control": "no-store",
+        "X-Quick-Session": String(account.id),
+      });
+      return res.end(text);
+    }
+
     // 六条 OpenAI 兼容线的反代面：/<line>/v1/*（鉴权在上面的 auth 里做过）
     const relayLine = OPENAI_LINES.find((line) => path.startsWith(line.relayPrefix));
     if (relayLine && path.startsWith(relayLine.relayPrefix)) {
@@ -3393,4 +3784,21 @@ function ensureAdminToken(config, log) {
     log("warn", `could not persist admin token: ${error.message}`);
     return randomBytes(24).toString("base64url");
   }
+}
+
+/** Quick 会话的脱敏视图：token 只给预览。 */
+function maskQuickworkSession(account) {
+  const token = String(account.apiKey ?? "");
+  return {
+    id: account.id,
+    label: account.name || account.email,
+    email: account.email,
+    outpost: account.outpost || "http://localhost:8780",
+    tokenPreview: token ? `${token.slice(0, 8)}…${token.slice(-4)}` : "",
+    healthy: account.healthy !== false,
+    status: account.status,
+    lastError: account.lastError ?? null,
+    requests: account.requests ?? 0,
+    createdAt: account.createdAt,
+  };
 }

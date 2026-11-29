@@ -24,6 +24,27 @@ from .errors import Blocked, CaptchaRequired, EmailTaken, NoApiKey, SignupError
 NAME_SELECTORS = ("input[autocomplete='name']", "input[name='name']")
 EMAIL_SELECTORS = ("input[type='email']", "input[autocomplete='email']")
 PASSWORD_SELECTORS = ("input[autocomplete='new-password']", "input[type='password']")
+
+
+def _overlay_chain(needles: tuple[str, ...], defaults: tuple[str, ...]) -> tuple[str, ...]:
+    """自动逆向升级：overlay 里最新的 DOM 锚点排最前，代码默认值兜底。"""
+    try:
+        import sys
+        from pathlib import Path as _Path
+
+        root = _Path(__file__).resolve().parents[2] / "revcache"
+        if str(root) not in sys.path:
+            sys.path.insert(0, str(root))
+        from revcache.selectors import chain  # type: ignore import-not-found
+
+        return chain("gabai", needles, defaults)
+    except Exception:  # noqa: BLE001
+        return defaults
+
+
+NAME_SELECTORS = _overlay_chain(("name",), NAME_SELECTORS)
+EMAIL_SELECTORS = _overlay_chain(("email",), EMAIL_SELECTORS)
+PASSWORD_SELECTORS = _overlay_chain(("password",), PASSWORD_SELECTORS)
 SUBMIT_TEXT = re.compile(r"sign\s*up|create\s+account", re.I)
 ERROR_SELECTOR = "[role='alert'], .text-destructive, [data-sonner-toast], .auth-form-message.error"
 TURNSTILE_IFRAME = "iframe[src*='challenges.cloudflare.com']"

@@ -74,6 +74,9 @@ test("router: 总览 + Clever AI + Gab AI 的透传路由都在", () => {
     "POST /amd/exchange",
     "POST /amd/models",
     "POST /amd/consolidate",
+    "GET /register/social/status",
+    "POST /register/social",
+    "POST /register/social/stop",
     "POST /amd/apply",
     "GET /jevai/status",
     "POST /jevai/register",
@@ -148,13 +151,29 @@ test("frontend: API 客户端导出了组件用到的每个函数", () => {
   assert.ok(exported.has("getPoolsOverview"), "缺总览接口");
 });
 
-test("panel: Pools 组件被挂到设置页，且没有重复挂载", () => {
+test("panel: 号池独立成页，不再挤在 DeepAI 设置里", () => {
+  // 新的挂载点：独立的号池中心页面
+  const hub = read("patches/files/src/lib/components/admin/Settings/AdminPoolsPage.svelte");
+  assert.match(hub, /import Pools from '\$lib\/components\/admin\/Settings\/Pools\.svelte'/);
+  assert.match(hub, /import LinePools from '\$lib\/components\/admin\/Settings\/LinePools\.svelte'/);
+  assert.equal((hub.match(/<Pools\s*\/>/g) ?? []).length, 1, "Pools 在号池中心只挂一次");
+  assert.equal((hub.match(/<LinePools[^>]*\/>/g) ?? []).length, 1, "LinePools 在号池中心只挂一次");
+
+  // DeepAI 设置页里不应再内嵌号池，只保留一个指路卡片
   const page = read(PAGE);
-  assert.match(page, /import Pools from '\$lib\/components\/admin\/Settings\/Pools\.svelte'/);
-  const mounts = page.match(/<Pools\s*\/>/g) ?? [];
-  assert.equal(mounts.length, 1, "Pools 应当只挂载一次");
+  assert.equal((page.match(/<Pools\s*\/>/g) ?? []).length, 0, "DeepAI 设置页不应再挂 Pools");
+  assert.equal((page.match(/<LinePools[^>]*\/>/g) ?? []).length, 0, "DeepAI 设置页不应再挂 LinePools");
+  assert.ok(page.includes("#/pools"), "DeepAI 设置页要指向号池中心");
+
   // 仍然保留 MoonAI，避免覆盖别人的改动
   assert.ok(page.includes("<MoonAI />"), "MoonAI 挂载被弄丢了");
+
+  // 路由：/admin/pools 与 /admin/pools/[line]
+  const overview = join(root, "patches/files/src/routes/(app)/admin/pools/+page.svelte");
+  const perLine = join(root, "patches/files/src/routes/(app)/admin/pools/[line]/+page.svelte");
+  assert.ok(existsSync(overview), "缺少 /admin/pools 页面");
+  assert.ok(existsSync(perLine), "缺少 /admin/pools/[line] 页面");
+  assert.ok(readFileSync(perLine, "utf8").includes("lineFromPath"), "每条线要从 URL 解析出 line");
 });
 
 test("panel: 两条线都有启动/停止/导入/导出入口", () => {
@@ -208,8 +227,18 @@ test("panel: 六条线各有独立页面（LinePools）", () => {
   assert.match(card, /clearInterval/);
   assert.ok(card.includes("onDestroy"), "组件没有清理定时器");
 
-  // 设置页里必须挂上它
-  const settings = read("patches/files/src/lib/components/admin/Settings/DeepAI.svelte");
-  assert.ok(settings.includes("<LinePools />"), "DeepAI 设置页没挂 LinePools");
-  assert.equal((settings.match(/<LinePools \/>/g) ?? []).length, 1, "只应挂一次");
+  // 每条线有独立地址（#/pools/<id>），可收藏/分享
+  assert.ok(card.includes("syncHash"), "缺 hash 同步：每条线要能独立寻址");
+  assert.ok(card.includes("#/pools"), "缺独立地址前缀 #/pools");
+  assert.ok(card.includes("hashLine"), "缺 hash 恢复：刷新后要回到同一条线");
+
+  // 非反代线（注册机 / GPU 池 / 会话池）不能显示"注册+Key"表单
+  assert.ok(card.includes("kindLabel"), "缺 kind 标签");
+  for (const kind of ["registrar", "gpu-pool", "session-pool"]) {
+    assert.ok(card.includes(`'${kind}'`), `LinePools 缺少 ${kind} 分支`);
+  }
+
+  // 独立页面里挂它（不是 DeepAI 设置页）
+  const hub = read("patches/files/src/lib/components/admin/Settings/AdminPoolsPage.svelte");
+  assert.match(hub, /<LinePools initial=\{line\} \/>/, "号池中心要以 initial 传入选中的线");
 });

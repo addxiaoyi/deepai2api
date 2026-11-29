@@ -311,6 +311,13 @@ function normalizeAccount(line, raw = {}) {
     engine: raw.engine ?? (line.anonymous ? "anonymous" : "protocol"),
     createdAt: raw.createdAt ?? raw.created_at ?? new Date().toISOString(),
     gatewayKey: raw.gatewayKey ?? null,
+    // 线特有字段：Quick 的本地 outpost（会话线靠它决定往哪发）
+    outpost: String(raw.outpost ?? ""),
+    // 注册机特有字段：这些是"注册成果"，不能被 normalize 丢掉
+    totp_secret: String(raw.totp_secret ?? raw.totpSecret ?? ""),
+    phone: String(raw.phone ?? ""),
+    metadata1: String(raw.metadata1 ?? raw.metadata ?? ""),
+    region: String(raw.region ?? ""),
     healthy: raw.healthy !== false,
     cooldownUntil: Number(raw.cooldownUntil ?? 0) || 0,
   };

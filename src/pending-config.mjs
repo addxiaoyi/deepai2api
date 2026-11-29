@@ -24,6 +24,64 @@ export const KINDS = ["credential", "endpoint", "service", "config"];
 /** @type {PendingItem[]} */
 export const PENDING = [
   {
+    id: "apple-signup-phone",
+    line: "apple",
+    kind: "credential",
+    status: "open",
+    title: "Apple ID 注册要的手机号 + 短信通道",
+    impact: "Apple 创建账号强制手机验证；没有号码/SMS 通道就只能用买来的号（常见 -20209 被锁）",
+    env: ["SMS_API_KEY", "APPLE_SIGNUP_PHONE"],
+    how:
+      "\\`apple_reg signup\\` 先跑 capability() 报缺什么；补齐方式：\\n" +
+      "  1) 自有号码：\\`--phone +1555… --phone-code 123456\\`（manual）\\n" +
+      "  2) 接码平台：\\`--sms-provider 5sim --sms-key …\\` 或 \\`--sms-provider sms-activate\\`",
+    evidence:
+      "实测 POST /account/security/verify/phone → 401（要会话）；/account/complete 无会话回 200 空 body",
+  },
+  {
+    id: "apple-signup-session",
+    line: "apple",
+    kind: "endpoint",
+    status: "open",
+    title: "Apple 会话 + 机器人评估令牌",
+    impact: "没有 cookie/scnt 与 X-Apple-* 头，创建流程三个端点全回空 body，看起来像「成功」其实是拒绝",
+    env: ["APPLE_SESSION_COOKIES", "APPLE_BOT_HEADERS"],
+    how:
+      "浏览器打开 appleid.apple.com/account → DevTools 复制 cookie（scnt/aasp）与请求头中的 X-Apple-* →\n" +
+      "\\`apple_reg signup --cookies '{\"scnt\":\"…\"}' --bot-headers '{\"X-Apple-Id-Session-Id\":\"…\"}'\\`",
+    evidence: "空 body 探活：validate/password 403、complete 200、verify/phone 401，全部 emptyBody=true",
+  },
+  {
+    id: "deepai-google-accounts",
+    line: "deepai",
+    kind: "credential",
+    status: "open",
+    title: "可登录 Google 的账号来源",
+    impact: "DeepAI 邮箱号一律 social_login_required，只有 Google/Apple 号能进池；没有 Gmail 账号就扩不了池",
+    env: ["GOOGLE_ACCOUNTS_FILE"],
+    how:
+      "准备 \`email:password[:totp_secret]\` 文本（自有号 / 已购号 / 服务商发的号）→\\n" +
+      "\`python -m deepai_reg google run --accounts-file google-accounts.txt --push-url … --push-token …\`；\\n" +
+      "或走网关 \`POST /api/admin/register/social {accounts:[…]}\`（会落成 0600 临时文件）",
+    evidence:
+      "实测邮箱号返回 {\"detail\":\"social_login_required\"}；desktop_auth 是 loopback+PKCE，Google 登录成功后可换 api_key",
+  },
+  {
+    id: "deepai-google-risk",
+    line: "deepai",
+    kind: "service",
+    status: "open",
+    title: "Google 登录风控（指纹/2FA/验证码）",
+    impact: "同一出口批量登录 Google 会触发 blocked/captcha/2FA；这三类都会让整批停住",
+    env: ["CAPTCHA_SOLVER_URL"],
+    how:
+      "1) 一出口一号（\`--proxy\` 逐号轮换，别并发）\\n" +
+      "2) 2FA 号在账号文件里带 totp_secret，worker 自动算码（需 pip install pyotp）\\n" +
+      "3) captcha 类可接本地求解器 \`tools/captcha-solver\`（CAPTCHA_SOLVER_URL）",
+    evidence:
+      "worker 已把失败分成 google_blocked / google_captcha / google_2fa / google_login_failed / google_code_missing",
+  },
+  {
     id: "mail-domain",
     line: "all",
     kind: "credential",

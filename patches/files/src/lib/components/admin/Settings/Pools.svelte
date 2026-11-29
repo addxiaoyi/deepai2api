@@ -63,6 +63,8 @@
 		importAmdAccount,
 		getAmdCourses,
 		startAmdStudy,
+		startDeepaiGoogleRegister,
+		getDeepaiGoogleStatus,
 		getAmdVouchers,
 		exchangeAmdVoucher,
 		getAmdModels,
@@ -161,6 +163,12 @@
 	let amdModels: any = null;
 	let amdMaster = '';
 	let amdVoucherHours = 0;
+
+	// DeepAI：Google 登录路线（邮箱号会被 social_login_required 拒）
+	let gSocialAccounts = '';
+	let gSocialTempgmail = false;
+	let gSocialJob: any = null;
+	let gSocialProvider: 'google' | 'apple' = 'google';
 
 	let timer: any = null;
 
@@ -853,6 +861,41 @@
 			toast.error(e?.message ?? '探测失败');
 		} finally {
 			busy = '';
+		}
+	}
+
+	async function startGoogleRegister() {
+		const accounts = gSocialAccounts
+			.split(/\r?\n/)
+			.map((line) => line.trim())
+			.filter((line) => line && !line.startsWith('#'));
+		if (!accounts.length && !gSocialTempgmail) {
+			toast.error('要么贴账号（email:password[:totp]），要么勾 tempgmail');
+			return;
+		}
+		busy = 'google-start';
+		try {
+			const r = await startDeepaiGoogleRegister(token(), {
+				provider: gSocialProvider,
+				accounts,
+				tempgmail: gSocialTempgmail,
+				count: accounts.length || 1
+			});
+			gSocialJob = r?.job ?? gSocialJob;
+			toast.success('已启动 Google 路线注册（看日志，浏览器会逐个登录）');
+		} catch (e: any) {
+			toast.error(e?.message ?? '启动失败');
+		} finally {
+			busy = '';
+		}
+	}
+
+	async function refreshGoogleJob() {
+		try {
+			const r = await getDeepaiGoogleStatus(token());
+			gSocialJob = r?.job ?? null;
+		} catch (e: any) {
+			toast.error(e?.message ?? '读取状态失败');
 		}
 	}
 
@@ -1727,6 +1770,67 @@
 			<div class="text-xs text-gray-500">
 				流程：浏览器登录 → 复制 cookie → 入池 → 看课程 → 一键刷课 → 积分到手后去起 GPU 实例。
 			</div>
+		{/if}
+	</div>
+
+	<!-- DeepAI：Google 登录路线 -->
+	<div class="rounded-lg border border-gray-200 p-4 dark:border-gray-800">
+		<div class="mb-2 flex flex-wrap items-center gap-2">
+			<div class="text-sm font-medium">DeepAI · 社交登录路线（Google / Apple）</div>
+			<span class={badge(gSocialJob?.status === "running", gSocialJob?.status === "running" ? "运行中" : "空闲")}>
+				{gSocialJob?.status ?? "空闲"}
+			</span>
+			{#if gSocialJob?.created !== undefined}
+				<span class="text-xs text-gray-500">成功 {gSocialJob.created} / 失败 {gSocialJob.failed ?? 0}</span>
+			{/if}
+		</div>
+		<div class="mb-2 text-[11px] text-gray-500">
+			DeepAI 只对 Google/Apple 登录的账号开放；邮箱注册的号会返回 social_login_required。
+			Camoufox 驱动登录（Apple 走 2FA 的 6 位码，本地按 RFC 6238 算，不需要外部验证器），成功后走 desktop-auth(PKCE) 换 api_key。
+		</div>
+		<div class="mb-2 flex flex-wrap items-center gap-3 text-xs">
+			<label class="flex items-center gap-1">
+				<span class="text-gray-500">登录方式</span>
+				<select bind:value={gSocialProvider} class="rounded border px-2 py-1 dark:bg-gray-900">
+					<option value="google">Google</option>
+					<option value="apple">Apple ID（icloud）</option>
+				</select>
+			</label>
+			{#if gSocialProvider === 'apple'}
+				<span class="text-[11px] text-gray-500">格式：email----password----TOTP_SECRET（一行一个）</span>
+			{/if}
+		</div>
+		<textarea
+			bind:value={gSocialAccounts}
+			rows="3"
+			placeholder="gmail@gmail.com:password[:totp_secret]　一行一个"
+			class="mb-2 w-full rounded border px-2 py-1 font-mono text-[11px] dark:bg-gray-900"
+		></textarea>
+		<div class="mb-2 flex flex-wrap items-center gap-3 text-xs">
+			<label class="flex items-center gap-1">
+				<input type="checkbox" bind:checked={gSocialTempgmail} />
+				<span>用 tempgmail.io 自动取号（服务 522 时不可用）</span>
+			</label>
+			<button
+				class="rounded bg-blue-600 px-3 py-1 text-xs text-white hover:bg-blue-700 disabled:opacity-50"
+				on:click={startGoogleRegister}
+				disabled={busy === 'google-start' || gSocialJob?.status === 'running'}
+			>
+				启动 {gSocialProvider === 'apple' ? 'Apple' : 'Google'} 注册
+			</button>
+			<button
+				class="rounded bg-gray-200 px-2 py-1 text-xs hover:bg-gray-300 dark:bg-gray-800 dark:hover:bg-gray-700"
+				on:click={refreshGoogleJob}>刷新状态</button
+			>
+		</div>
+		{#if gSocialJob?.lines?.length}
+			<div class="max-h-28 overflow-y-auto rounded bg-gray-50 p-2 font-mono text-[10px] leading-4 dark:bg-gray-900">
+				{#each gSocialJob.lines.slice(-15) as line}
+					<div>{line.at?.slice(11, 19)} {line.text}</div>
+				{/each}
+			</div>
+		{:else}
+			<div class="text-xs text-gray-500">贴账号 → 启动；2FA 号要带 totp_secret（worker 侧装 pyotp）。</div>
 		{/if}
 	</div>
 

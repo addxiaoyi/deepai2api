@@ -9,7 +9,7 @@ import { loadConfig } from "../src/config.mjs";
 import { Store } from "../src/store.mjs";
 import { createGateway } from "../src/server.mjs";
 
-const IDS = ["agnes", "cerebras", "opencode-zen", "requesty", "unorouter", "giteeai", "pollinations"];
+const IDS = ["agnes", "kilo", "cerebras", "opencode-zen", "requesty", "unorouter", "giteeai", "pollinations"];
 const KEYS = {
   agnes: "sk-agnes1234567890",
   cerebras: "csk-cerebras1234567890",
@@ -67,15 +67,31 @@ test("overview endpoint returns every line with its relay prefix", async () => {
   await withServer(async ({ base }) => {
     const body = await (await fetch(`${base}/api/admin/lines`, { headers: admin })).json();
     assert.equal(body.ok, true);
-    assert.deepEqual(body.lines.map((l) => l.id), IDS);
-    for (const line of body.lines) {
+    // 反代线：relay 前缀 / apiBase / models 必须齐全
+    const relays = body.lines.filter((l) => l.kind === "openai-relay");
+    assert.deepEqual(relays.map((l) => l.id), IDS);
+    for (const line of relays) {
       assert.equal(line.relayPrefix, `/${line.id}/v1/`);
       assert.ok(line.apiBase.startsWith("https://"));
       assert.ok(Array.isArray(line.models));
     }
-    const poll = body.lines.find((l) => l.id === "pollinations");
+    const poll = relays.find((l) => l.id === "pollinations");
     assert.equal(poll.anonymous, true);
-    assert.equal(body.lines.find((l) => l.id === "unorouter").anthropic, true);
+    assert.equal(relays.find((l) => l.id === "unorouter").anthropic, true);
+
+    // 非反代线也要出现在同一份列表里（侧边栏才能给它们独立成页）
+    const extras = body.lines.filter((l) => l.kind !== "openai-relay");
+    const extraIds = extras.map((l) => l.id);
+    for (const id of ["amd", "quickwork", "aws", "apple"]) {
+      assert.ok(extraIds.includes(id), `${id} 应出现在线列表里`);
+    }
+    assert.equal(extras.find((l) => l.id === "amd").kind, "gpu-pool");
+    assert.equal(extras.find((l) => l.id === "quickwork").kind, "session-pool");
+    assert.equal(extras.find((l) => l.id === "aws").kind, "registrar");
+    for (const line of extras) {
+      assert.ok(line.adminPath, `${line.id} 要有 adminPath 供面板跳转`);
+      assert.equal(typeof line.stats === "object" || line.stats === null, true);
+    }
   });
 });
 
@@ -96,7 +112,7 @@ test("every line exposes status/keys/pool and imports a key", async () => {
       assert.equal(importRes.status, 201, `${id} import`);
       const imported = await importRes.json();
       assert.ok(imported.gatewayKey.plaintext.startsWith("sk-dcg-"));
-      assert.equal(imported.apply.keys > 0 || id === "pollinations", true);
+      assert.equal(imported.apply.keys > 0 || id === "pollinations" || id === "kilo", true);
       assert.ok(existsSync(join(dir, "keys", `${id}.json`)), `${id} 要写出接入描述`);
 
       const pool = await (await fetch(`${base}/api/admin/${id}/pool`, { headers: admin })).json();

@@ -45,6 +45,7 @@ worker        <line>-pool.json    sk-dcg-…      /<line>/v1/*    /health · sta
 | Pollinations（匿名） | `dcg.pool/pollinations@1` | `tools/pollinations-reg` | `/pollinations/v1/*` | [POLLINATIONS-POOL](docs/POLLINATIONS-POOL.md) |
 | Gitee AI（文生图） | `dcg.pool/giteeai@1` | `tools/giteeai-reg` | `/giteeai/v1/*` | [GITEEAI-POOL](docs/GITEEAI-POOL.md) |
 | AMD 开发者云（GPU） | `dcg.pool/amd@1` | `tools/amd-reg` | 无（GPU 实例） | [AMD-POOL](docs/AMD-POOL.md) |
+| AWS Quick（会话中继，无注册） | `dcg.pool/quickwork@1` | `tools/quickwork-reg` | `/quickwork/v1/*` → 本地 outpost | [QUICKWORK-REVERSE](docs/QUICKWORK-REVERSE.md) |
 | ProxyScrape（产物是**代理**） | `dcg.pool/proxyscrape@1` | `tools/proxyscrape-reg` | 无（分发给其它线） | [PROXYSCRAPE-POOL](docs/PROXYSCRAPE-POOL.md) |
 
 一条命令查闭环有没有断：
@@ -408,6 +409,13 @@ curl -fsSL …/install.sh | sudo bash -s -- --with-docker --with-camoufox
 npm run loop            # 全部线闭环有没有断
 npm run verify          # 打真 HTTP：models / 注册 / 发 Key 还活着没有
 npm run amd             # AMD GPU 线：cookie 入池 / 积分 / 起停实例
+npm run google          # DeepAI Google 登录路线（run / verify / doctor）
+npm run apple           # Apple ID 路线（add / run / import / totp / verify / push）
+npm run apple:signup    # 用协议创建新 Apple ID（先跑 capability 看缺什么）
+npm run quickwork       # AWS Quick 会话池（probe / add / test / export）
+npm run aws             # AWS 开号机（probe / gen / run / list / export）
+npm run rev             # 上游漂移巡检（--apply 落 overlay，--probe-relay 探反代）
+npm run rev:daemon      # 常驻守护（6h 一轮，容器里用；有 systemd 用 deploy/*.timer）
 npm run pending         # 还差哪些外部条件（缺什么变量、怎么补）
 npm run pending:check   # 按当前环境判断哪些已就绪
 curl -s localhost:8787/health | jq '.cleverai, .gabai'
@@ -1228,6 +1236,16 @@ docs/FREE-LINES-SURVEY.md 免费模型渠道调研：29 条候选的评分 / 门
 docs/CAPTCHA-SOLVER.md 本地 Turnstile 求解器（tools/captcha-solver）的协议与接入
 docs/LINES-STATUS.md  各线真实可用性（npm run verify:write 生成，带状态码与响应片段）
 docs/PENDING-CONFIG.md 待配置项清单（npm run pending:write 生成：缺什么变量、怎么补、实测证据）
+docs/DEEPAI-GOOGLE.md  DeepAI 只认 Google/Apple 登录：Camoufox + desktop_auth(PKCE) 的完整路线
+docs/APPLE-POOL.md     Apple ID（icloud）走同一套 desktop_auth：本地 TOTP 过 2FA + import 保底
+docs/ICLOUD-SIGNUP.md  iCloud 注册协议：实测端点、capability 门槛、短信通道（5sim / sms-activate）
+docs/UNCENSORED-API-POOL.md  uncensoredapi 榜单落地：17 家 provider 实测 + Inferway 注册机
+docs/KEYREG.md          没有账号怎么研究注册机：浏览器+会话态建 Key（5 家登记表）
+docs/FREE-LINES-SURVEY-2026-11.md 2026-11 实测：匿名免费额度矩阵 / OpenRouter 免费模型 / 应用逆向候选
+docs/STATUS.md         全量清单：20 条线 / 29 个 worker / 23 项待配置的开发状态
+docs/QUICKWORK-REVERSE.md AWS Quick 逆向：ASAR 解析、SSO 认证模型、会话中继实现
+docs/AWS-SIGNUP.md     AWS 账号注册机：signup rest/v1.0 实测端点、hCaptcha、四关门槛
+docs/DRIFT.md         定时升级/自动逆向：上游漂移检测 + 反代探针（rev-watch / rev-daemon + systemd timer）
 docs/VENDOR.md         vendored 第三方代码的出处与许可（captcha-solver / giteeai2api）
 scripts/check-loop.mjs  闭环自检（npm run loop）
 docs/DEPLOY.md         部署手册（三种形态 / 环境变量矩阵 / Nginx / 备份回滚 / 排障）

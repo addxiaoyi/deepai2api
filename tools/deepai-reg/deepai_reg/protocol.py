@@ -46,6 +46,32 @@ LOGIN = f"{API}/daily-time-sync/login/"
 DESKTOP_AUTH = f"{ORIGIN}/deepai_code/desktop_auth/"
 EXCHANGE = f"{ORIGIN}/deepai_code/desktop_auth/exchange/"
 
+
+def _exchange_candidates() -> tuple[str, ...]:
+    """自动逆向升级：overlay 里出现新的 exchange 路径时排前面（旧路径继续兜底）。"""
+    defaults = (EXCHANGE,)
+    try:
+        import sys
+        from pathlib import Path as _Path
+
+        root = _Path(__file__).resolve().parents[2] / "revcache"
+        if str(root) not in sys.path:
+            sys.path.insert(0, str(root))
+        from revcache.adapters import merge_paths  # type: ignore import-not-found
+
+        paths = merge_paths(
+            "deepai",
+            ("/deepai_code/desktop_auth/exchange/", "/deepai_code/desktop_auth/exchange"),
+            r"exchange",
+        )
+        rows = tuple(f"{ORIGIN}{path}" for path in paths if path.startswith("/"))
+        return rows or defaults
+    except Exception:  # noqa: BLE001
+        return defaults
+
+
+EXCHANGE_CANDIDATES: tuple[str, ...] = _exchange_candidates()
+
 _CF_MARKERS = ("just a moment", "cf-browser-verification", "challenge-platform", "attention required")
 _EMAIL_REJECTS = (
     "use your own email",
@@ -104,6 +130,37 @@ class DeepAI:
         self.client.headers.update({"Origin": ORIGIN, "Referer": f"{ORIGIN}/"})
 
     # ------------------------------------------------------------------ basic
+    def exchange_code(self, code: str, verifier: str, *, timeout: float = 30.0) -> dict[str, Any]:
+        """把 desktop-auth 拿到的 `code` 换成 api_key（PKCE）。
+
+        浏览器路线（Google 登录）也走这里：Camoufox 负责把 code 拿回来，
+        交换仍用协议层，省得在页面里拼请求。
+        """
+        last: httpx.Response | None = None
+        for path in ("v2/", ""):
+            target = f"{EXCHANGE}{path}"
+            last = request(
+                self.client,
+                "POST",
+                target,
+                json={"code": code, "code_verifier": verifier},
+                headers={"Content-Type": "application/json"},
+                timeout=timeout,
+            )
+            if last.status_code == 404 and path == "v2/":
+                continue
+            break
+        assert last is not None
+        if _looks_blocked(last):
+            raise Blocked("desktop auth exchange hit a bot challenge")
+        if last.status_code >= 400:
+            raise SignupError(f"desktop auth exchange failed (HTTP {last.status_code})", detail=last.text[:300])
+        payload = last.json()
+        key = payload.get("api_key") if isinstance(payload, dict) else None
+        if not isinstance(key, str) or not key.strip():
+            raise NoApiKey("desktop auth exchange returned no api_key")
+        return payload
+
     def __enter__(self) -> "DeepAI":
         return self
 

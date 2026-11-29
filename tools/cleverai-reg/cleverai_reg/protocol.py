@@ -62,6 +62,27 @@ APP_PATH = "/appserver/api/v1"
 
 APP_ID = "1:387451343950:web:7098a29d2a2aa91c751f1f"
 WEB_API_KEY = "AIzaSyAdbIs_1isauoMViqf4rmpGUH5UFb3z_JQ"
+
+
+def _firebase_keys() -> tuple[str, ...]:
+    """自动逆向升级：overlay 里发现新 Firebase key 时排前面（代码里的继续兜底）。"""
+    defaults = (WEB_API_KEY,)
+    try:
+        import sys
+        from pathlib import Path as _Path
+
+        root = _Path(__file__).resolve().parents[2] / "revcache"
+        if str(root) not in sys.path:
+            sys.path.insert(0, str(root))
+        from revcache.adapters import firebase_keys  # type: ignore import-not-found
+
+        found = firebase_keys("cleverai")
+        return found + tuple(k for k in defaults if k not in found)
+    except Exception:  # noqa: BLE001
+        return defaults
+
+
+FIREBASE_KEYS: tuple[str, ...] = _firebase_keys()
 # Azure Functions 主机密钥：web bundle 里带着它，appserver 才应答。它不是用户级
 # 凭据，但确实能直接打上游 —— 所以不进仓库，走环境变量 CLEVERAI_FUNCTIONS_KEY。
 FUNCTIONS_KEY = (os.environ.get("CLEVERAI_FUNCTIONS_KEY") or "").strip()

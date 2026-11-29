@@ -1,0 +1,14 @@
+[Unit]
+Description=Run DeepAI upstream drift watch every 6 hours
+Documentation=https://github.com/addxiaoyi/deepai2api/blob/main/docs/DRIFT.md
+
+[Timer]
+# 每 6 小时一次，开机 5 分钟后先跑一次；Persistent 补齐关机期间错过的轮次
+OnBootSec=5min
+OnUnitActiveSec=6h
+RandomizedDelaySec=3min
+Persistent=true
+Unit=deepai-revwatch.service
+
+[Install]
+WantedBy=timers.target

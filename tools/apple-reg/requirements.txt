@@ -1,0 +1,4 @@
+httpx>=0.27
+pytest>=8.0
+# 浏览器腿（Apple 登录要真人浏览器）
+# camoufox[geoip]>=0.4

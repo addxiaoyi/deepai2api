@@ -16,6 +16,7 @@ from .config import Config
 from .errors import LineError
 from .net import build_client, request
 from .captcha import resolve as resolve_captcha
+from . import overlay
 from .runner import Runner
 from .session import Session
 from .site import Site
@@ -300,6 +301,31 @@ def build_parser(site: Site) -> argparse.ArgumentParser:
 def main(site: Site, argv: list[str] | None = None) -> int:
     parser = build_parser(site)
     args = parser.parse_args(argv)
+
+    # 自动逆向升级：把 overlay 里新发现的"发 Key/建 Key"端点并进 Site。
+    # 只做加法（原候选保持顺序），上游改版后不必改代码。
+    try:
+        import os as _os
+
+        data_dir = getattr(args, "data_dir", "") or _os.environ.get("DCPA_DATA_DIR", "data")
+        upgraded = overlay.apply(site, data_dir=data_dir)
+        if upgraded is not site and getattr(args, "json", False):
+            print(
+                json.dumps(
+                    {
+                        "type": "overlay",
+                        "line": site.id,
+                        "keyCandidates": len(upgraded.key_candidates),
+                        "added": len(upgraded.key_candidates) - len(site.key_candidates),
+                    },
+                    ensure_ascii=False,
+                ),
+                file=sys.stderr,
+            )
+        site = upgraded
+    except Exception:  # noqa: BLE001
+        pass
+
     try:
         return int(args.func(args, site))
     except LineError as exc:

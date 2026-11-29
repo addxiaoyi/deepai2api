@@ -16,6 +16,28 @@ from typing import Any
 from .errors import Blocked, ProxyScrapeError, TurnstileRequired
 
 SIGNUP_URL = "https://dashboard.proxyscrape.com/v2/sign-up"
+
+
+def _signup_candidates() -> tuple[str, ...]:
+    """自动逆向升级：sign-up 路径换版本时（v2 → v3）自动跟。"""
+    defaults = (SIGNUP_URL,)
+    try:
+        import sys
+        from pathlib import Path as _Path
+
+        root = _Path(__file__).resolve().parents[2] / "revcache"
+        if str(root) not in sys.path:
+            sys.path.insert(0, str(root))
+        from revcache.adapters import merge_paths  # type: ignore import-not-found
+
+        paths = merge_paths("proxyscrape", ("/v2/sign-up",), r"sign-?up")
+        rows = tuple(f"https://dashboard.proxyscrape.com{path}" for path in paths if path.startswith("/"))
+        return rows or defaults
+    except Exception:  # noqa: BLE001
+        return defaults
+
+
+SIGNUP_CANDIDATES: tuple[str, ...] = _signup_candidates()
 OVERVIEW_MARKERS = ("/v2/overview", "/v2/services", "/v2/onboarding")
 
 

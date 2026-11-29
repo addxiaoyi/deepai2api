@@ -9,6 +9,8 @@ import time
 from pathlib import Path
 
 from .browser import _proxy_dict
+from .google import GoogleAccount, GoogleError, parse_accounts, run_google_flow, verify_key
+from . import tempgmail
 from .config import Config
 from .errors import SignupError
 from .push import push_account
@@ -238,6 +240,117 @@ def cmd_export(args: argparse.Namespace) -> int:
     return 0
 
 
+def _google_accounts(args: argparse.Namespace) -> list[GoogleAccount]:
+    """账号来源：--accounts-file 优先，其次 tempgmail，再退到 --email/--password。"""
+    from pathlib import Path as _Path
+
+    if getattr(args, "accounts_file", ""):
+        path = _Path(args.accounts_file)
+        if not path.exists():
+            raise SignupError(f"账号文件不存在：{path}")
+        return parse_accounts(path.read_text(encoding="utf-8"))
+    if getattr(args, "tempgmail", False):
+        try:
+            fresh = tempgmail.create_account(proxy=(args.proxy or [""])[0] if getattr(args, "proxy", None) else "")
+        except SignupError as exc:
+            raise SignupError(f"tempgmail 取号失败：{exc}") from exc
+        if not fresh.get("password"):
+            raise SignupError("tempgmail 只给了地址、没给密码，无法登录 Google")
+        return [GoogleAccount(email=fresh["email"], password=fresh["password"])]
+    if getattr(args, "email", "") and getattr(args, "password", ""):
+        return [GoogleAccount(email=args.email, password=args.password)]
+    raise SignupError("没有 Google 账号来源：用 --accounts-file / --tempgmail / --email+--password")
+
+
+def _totp(secret: str) -> str:
+    try:
+        import pyotp  # type: ignore import-not-found
+    except ImportError as exc:
+        raise SignupError("要过 2FA 得装 pyotp：pip install pyotp") from exc
+    return pyotp.TOTP(secret.replace(" ", "")).now()
+
+
+def cmd_google_run(args: argparse.Namespace) -> int:
+    cfg = _config_from(args)
+    try:
+        accounts = _google_accounts(args)
+    except SignupError as exc:
+        print(json.dumps({"ok": False, "error": str(exc)}, ensure_ascii=False))
+        return 2
+    store = Store(cfg.db_path)
+    proxy = (args.proxy or [""])[0] if getattr(args, "proxy", None) else ""
+    output = getattr(args, "accounts_out", "") or ""
+    made: list[dict] = []
+    failed = 0
+    try:
+        for account in accounts:
+            try:
+                record = run_google_flow(
+                    account,
+                    headless=not getattr(args, "headful", False),
+                    proxy=proxy,
+                    timeout=float(getattr(args, "timeout", 180)),
+                    totp=_totp,
+                    log=lambda m: print(f"  [google] {m}", flush=True),
+                )
+            except GoogleError as exc:
+                failed += 1
+                print(json.dumps({"ok": False, "email": account.email, "kind": exc.kind, "error": str(exc)[:200]}, ensure_ascii=False), flush=True)
+                store.record_failure(email=account.email, reason=f"{exc.kind}: {exc}"[:400]) if hasattr(store, "record_failure") else None
+                continue
+            except SignupError as exc:
+                failed += 1
+                print(json.dumps({"ok": False, "email": account.email, "error": str(exc)[:200]}, ensure_ascii=False), flush=True)
+                continue
+            store.add(record)
+            made.append(record)
+            print(json.dumps({"ok": True, "email": record["email"], "api_key": record["api_key"][:8] + "…", "auth": "google"}, ensure_ascii=False), flush=True)
+            if cfg.push_url and cfg.push_token:
+                try:
+                    push_account(cfg.push_url, cfg.push_token, record)
+                except SignupError as exc:
+                    print(json.dumps({"ok": False, "email": record["email"], "push": str(exc)[:160]}, ensure_ascii=False), flush=True)
+        if output:
+            Path(output).write_text(
+                "\n".join(json.dumps(record, ensure_ascii=False) for record in made) + ("\n" if made else ""),
+                encoding="utf-8",
+            )
+    finally:
+        store.close()
+    summary = {"requested": len(accounts), "created": len(made), "failed": failed, "engine": "google"}
+    print(json.dumps(summary, ensure_ascii=False), flush=True)
+    return 0 if made else 1
+
+
+def cmd_google_verify(args: argparse.Namespace) -> int:
+    if not args.api_key:
+        print(json.dumps({"ok": False, "error": "要 --api-key"}, ensure_ascii=False))
+        return 2
+    proxy = (args.proxy or [""])[0] if getattr(args, "proxy", None) else ""
+    info = verify_key(args.api_key, proxy=proxy)
+    print(json.dumps(info, ensure_ascii=False, indent=2))
+    return 0 if info.get("ok") else 1
+
+
+def cmd_google_doctor(args: argparse.Namespace) -> int:
+    proxy = (args.proxy or [""])[0] if getattr(args, "proxy", None) else ""
+    report: dict = {"tempgmail": tempgmail.probe(proxy=proxy)}
+    try:
+        import camoufox  # noqa: F401
+
+        report["camoufox"] = "installed"
+    except ImportError:
+        report["camoufox"] = "missing (pip install 'camoufox[geoip]')"
+    try:
+        import pyotp  # noqa: F401
+
+        report["pyotp"] = "installed"
+    except ImportError:
+        report["pyotp"] = "missing (2FA 账号需要：pip install pyotp)"
+    print(json.dumps(report, ensure_ascii=False, indent=2))
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="deepai-reg",
@@ -283,6 +396,30 @@ def build_parser() -> argparse.ArgumentParser:
     shared(check)
     check.add_argument("--headful", action="store_true")
     check.set_defaults(func=cmd_browser_check)
+
+    google = sub.add_parser("google", help="Google 登录路线（DeepAI 只认社交登录号）")
+    google_sub = google.add_subparsers(dest="google_command", required=True)
+
+    g_run = google_sub.add_parser("run", help="用 Google 账号登录并换 api_key")
+    g_run.add_argument("--accounts-file", default="", help="一行一个 email:password[:totp]")
+    g_run.add_argument("--tempgmail", action="store_true", help="向 tempgmail.io 要号（服务可用时）")
+    g_run.add_argument("--email", default="")
+    g_run.add_argument("--password", default="")
+    g_run.add_argument("--proxy", action="append")
+    g_run.add_argument("--headful", action="store_true")
+    g_run.add_argument("--timeout", type=float, default=180.0)
+    g_run.add_argument("--out", default="", help="数据目录（默认 ./out）")
+    g_run.add_argument("--accounts-out", default="", help="把成功的记录写成 JSONL")
+    g_run.set_defaults(func=cmd_google_run)
+
+    g_verify = google_sub.add_parser("verify", help="用 api_key 打一次 profile")
+    g_verify.add_argument("--api-key", default="")
+    g_verify.add_argument("--proxy", action="append")
+    g_verify.set_defaults(func=cmd_google_verify)
+
+    g_doc = google_sub.add_parser("doctor", help="检查 camoufox / pyotp / tempgmail 可用性")
+    g_doc.add_argument("--proxy", action="append")
+    g_doc.set_defaults(func=cmd_google_doctor)
 
     listing = sub.add_parser("list", help="show stored accounts")
     shared(listing)

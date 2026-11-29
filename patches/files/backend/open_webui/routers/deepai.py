@@ -1429,3 +1429,39 @@ async def amd_models(user=Depends(get_admin_user)):
 async def amd_consolidate(form_data: AmdConsolidateForm, user=Depends(get_admin_user)):
     """把多号算力券汇总到主号（可选在主号上集中兑换）。"""
     return await gw("/api/admin/amd/consolidate", method="POST", json_body=form_data.model_dump(), timeout=60)
+
+class DeepaiSocialForm(BaseModel):
+    provider: str = "google"  # google | apple（Apple 要 2FA 的 TOTP secret）
+    accounts: list[str] = []
+    tempgmail: bool = False
+    count: int = 1
+    headless: bool = True
+    timeoutSec: Optional[int] = None
+    proxies: list[str] = []
+
+
+@router.get("/register/social/status")
+async def deepai_social_status(user=Depends(get_admin_user)):
+    """Google 登录路线：DeepAI 只认社交登录号，邮箱号会被 social_login_required 拒。"""
+    return await gw("/api/admin/register/social/status", timeout=30)
+
+
+@router.post("/register/social")
+async def deepai_social_start(form_data: DeepaiSocialForm, user=Depends(get_admin_user)):
+    """起一轮 Google 登录注册（账号不进命令行，网关会落成临时文件）。"""
+    body = {
+        "provider": "apple" if str(form_data.provider).lower() == "apple" else "google",
+        "accounts": form_data.accounts,
+        "tempgmail": form_data.tempgmail,
+        "count": form_data.count,
+        "headless": form_data.headless,
+        "proxies": form_data.proxies,
+    }
+    if form_data.timeoutSec:
+        body["timeoutSec"] = form_data.timeoutSec
+    return await gw("/api/admin/register/social", method="POST", json_body=body, timeout=30)
+
+
+@router.post("/register/social/stop")
+async def deepai_social_stop(user=Depends(get_admin_user)):
+    return await gw("/api/admin/register/stop", method="POST", timeout=30)

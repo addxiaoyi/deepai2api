@@ -1202,10 +1202,12 @@
 	<div class="mt-2 border-t border-gray-100 pt-5 dark:border-gray-800">
 		<MoonAI />
 
-<!-- 六条线号池总览 + Clever AI Hub / Gab AI（独立号池与注册机） -->
-<Pools />
-
-<LinePools />
+<!-- 号池已独立成页（不再挤在 DeepAI 设置里）：/admin/pools 或 #/pools/<line> -->
+<div class="rounded-lg border border-dashed border-gray-300 p-3 text-xs text-gray-600 dark:border-gray-700 dark:text-gray-300">
+	号池与注册机已移到独立页面：
+	<a class="text-blue-600 hover:underline" href="#/pools">打开号池中心</a>
+	（左栏按"反代线 / 注册机 / GPU 池 / 会话池"分类，每条线一个地址，如 <code>#/pools/kilo</code>）
+</div>
 	</div>
 </div>
 

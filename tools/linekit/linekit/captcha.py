@@ -97,6 +97,86 @@ def from_browser(
     return found
 
 
+# 站点声明的验证码字段 → captchahub 的种类
+HUB_FIELDS = {
+    "cf-turnstile-response": "turnstile",
+    "h-captcha-response": "hcaptcha",
+    "g-recaptcha-response": "recaptcha_v2",
+    "fc-token": "funcaptcha",
+}
+
+
+def hub_kind(site: Site) -> tuple[str, str]:
+    """从 site.captcha_params 推断 captchahub 种类；返回 (kind, 字段名)。"""
+    for field_name in site.captcha_params or ():
+        kind = HUB_FIELDS.get(str(field_name).strip())
+        if kind:
+            return kind, str(field_name)
+    return "", ""
+
+
+def _hub():
+    """把仓库里的 tools/captchahub 挂上 sys.path 并导入（可选依赖）。"""
+    try:
+        import sys
+        from pathlib import Path as _Path
+
+        root = _Path(__file__).resolve().parents[2] / "captchahub"
+        if str(root) not in sys.path:
+            sys.path.insert(0, str(root))
+        import captchahub  # type: ignore import-not-found
+
+        return captchahub
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def from_hub(
+    site: Site,
+    *,
+    proxy: str = "",
+    headless: bool = True,
+    timeout: float = 120.0,
+) -> dict[str, str]:
+    """走统一验证码层：浏览器 → 本地 solver → 外部服务 → 手工（带缓存）。
+
+    只为 turnstile / hcaptcha / recaptcha_v2 / funcaptcha 这四类服务；
+    Tencent 那种 ticket+randstr 仍交给 `from_browser`。
+    """
+    kind, field_name = hub_kind(site)
+    if not kind:
+        return {}
+    hub = _hub()
+    if hub is None:
+        return {}
+
+    sitekey = ""
+    for key, value in (site.captcha_params or {}).items():
+        if "sitekey" in str(key).lower():
+            sitekey = str(value)
+            break
+    params = {
+        "url": site.login_url or site.base_url,
+        "sitekey": sitekey,
+        "proxy": proxy,
+        "user_agent": "",
+    }
+    try:
+        engine = hub.Hub()
+        engine.providers = [
+            hub.BrowserProvider(headless=headless),
+            hub.LocalSolverProvider(),
+            hub.ExternalProvider(),
+            hub.ManualProvider(),
+        ]
+        outcome = engine.solve(kind, params, timeout=timeout)
+    except Exception:  # noqa: BLE001
+        return {}
+    if not outcome.ok or not outcome.token:
+        return {}
+    return {field_name: outcome.token}
+
+
 def resolve(
     site: Site,
     *,
@@ -121,6 +201,16 @@ def resolve(
         return given
     if given:
         return given
+    if mode == "hub":
+        bridged = from_hub(site, proxy=proxy, headless=headless)
+        if not bridged:
+            raise CaptchaRequired("统一验证码层没拿到 token（检查 CAPTCHA_KEY / solver）")
+        return bridged
     if mode in ("auto", "browser"):
+        # auto：先用统一层（带缓存、可走外部服务），拿不到再开浏览器
+        if mode == "auto":
+            bridged = from_hub(site, proxy=proxy, headless=headless)
+            if bridged:
+                return bridged
         return from_browser(site, email=email, proxy=proxy, headless=headless)
     raise CaptchaRequired(f"未知的 captcha provider：{provider}")

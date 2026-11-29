@@ -646,3 +646,24 @@ export const getAmdModels = async (token: string = '') =>
 
 export const consolidateAmd = async (token: string = '', options: Record<string, unknown> = {}) =>
 	request(token, '/amd/consolidate', { method: 'POST', body: JSON.stringify(options) });
+
+/* ------------------------------------------------ DeepAI Google 登录路线 */
+
+export const startDeepaiGoogleRegister = async (
+	token: string = '',
+	options: { accounts?: string[]; tempgmail?: boolean; count?: number; headless?: boolean } = {}
+) => request(token, '/admin/register/social', { method: 'POST', body: JSON.stringify(options) });
+
+export const getDeepaiGoogleStatus = async (token: string = '') =>
+	request(token, '/admin/register/social/status');
+
+export const startSocialRegister = async (
+	token: string = '',
+	options: {
+		provider: 'google' | 'apple';
+		accounts?: string[];
+		tempgmail?: boolean;
+		count?: number;
+		headless?: boolean;
+	} = { provider: 'google' }
+) => request(token, '/admin/register/social', { method: 'POST', body: JSON.stringify(options) });
