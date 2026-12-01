@@ -1,0 +1,135 @@
+// 短信通道配置（5sim / sms-activate / smspool / 手工）。
+//
+// 这三条线（poe / aws / apple）卡在手机验证。以前要么改代码，要么把 key 塞环境变量。
+// 现在统一到 data/smshub.json，面板上填一次，注册机按线去取。
+//
+// 注意：注册机是 Python 子进程，读的是环境变量。所以这里的配置会被
+// `applySmsEnv()` 转成环境变量，在 spawn 时注进去——不用改各线 CLI。
+
+import { existsSync, readFileSync } from "node:fs";
+import { join } from "node:path";
+
+export const SMS_PROVIDERS = {
+  "5sim": {
+    label: "5sim.net",
+    fields: ["api_key", "country", "operator"],
+    balance: async (config, fetchImpl = fetch) => {
+      const res = await fetchImpl("https://5sim.net/v1/user/profile", {
+        headers: { Authorization: `Bearer ${config.api_key}`, Accept: "application/json" },
+        signal: AbortSignal.timeout(15_000),
+      });
+      if (!res.ok) return { ok: false, error: `HTTP ${res.status}` };
+      const data = await res.json().catch(() => ({}));
+      return { ok: true, balance: Number(data.balance ?? 0), currency: "RUB", raw: data };
+    },
+  },
+  "sms-activate": {
+    label: "sms-activate.org",
+    fields: ["api_key"],
+    balance: async (config, fetchImpl = fetch) => {
+      const url = `https://api.sms-activate.org/stubs/handler_api.php?api_key=${encodeURIComponent(config.api_key)}&action=getBalance`;
+      const res = await fetchImpl(url, { signal: AbortSignal.timeout(15_000) });
+      if (!res.ok) return { ok: false, error: `HTTP ${res.status}` };
+      const text = (await res.text()).trim();
+      // 返回形如 ACCESS_BALANCE:12.34
+      const match = /ACCESS_BALANCE:([\d.]+)/.exec(text);
+      if (!match) return { ok: false, error: text.slice(0, 120) };
+      return { ok: true, balance: Number(match[1]), currency: "RUB" };
+    },
+  },
+  smspool: {
+    label: "smspool.net",
+    fields: ["api_key"],
+    balance: async (config, fetchImpl = fetch) => {
+      const url = `https://api.smspool.net/request/balance?key=${encodeURIComponent(config.api_key)}`;
+      const res = await fetchImpl(url, { signal: AbortSignal.timeout(15_000) });
+      if (!res.ok) return { ok: false, error: `HTTP ${res.status}` };
+      const data = await res.json().catch(() => ({}));
+      return { ok: true, balance: Number(data.balance ?? 0), currency: "USD", raw: data };
+    },
+  },
+  manual: {
+    label: "手工（自己提供号码和验证码）",
+    fields: ["phone"],
+    balance: async () => ({ ok: true, balance: null, currency: "", note: "手工模式没有余额" }),
+  },
+};
+
+/** 读 data/smshub.json。 */
+export function readSmsConfig(repoRoot) {
+  const path = join(repoRoot, "data", "smshub.json");
+  let file = null;
+  if (existsSync(path)) {
+    try {
+      file = JSON.parse(readFileSync(path, "utf8"));
+    } catch {
+      file = null;
+    }
+  }
+  const provider = String(file?.provider ?? "").trim();
+  const known = Boolean(SMS_PROVIDERS[provider]);
+  const configured = provider === "manual" ? Boolean(file?.phone) : Boolean(file?.api_key);
+  return {
+    path,
+    present: existsSync(path),
+    provider: provider || null,
+    known,
+    configured: known && configured,
+    detail: {
+      hasKey: Boolean(file?.api_key),
+      keyPreview: file?.api_key ? `${String(file.api_key).slice(0, 4)}***` : null,
+      country: file?.country ?? null,
+      operator: file?.operator ?? null,
+      phone: file?.phone ? `${String(file.phone).slice(0, 3)}****${String(file.phone).slice(-3)}` : null,
+    },
+  };
+}
+
+/**
+ * 把 smshub 配置翻译成各注册机认的环境变量。
+ *
+ * apple-reg / poe-reg / aws-reg 都读 `--sms-provider` + 对应 key 的环境变量，
+ * 这里统一成 APPLE_SMS_* / POE_SMS_* / AWS_SMS_* 三套（都指向同一份配置）。
+ */
+export function applySmsEnv(config, base = process.env, repoRoot = process.cwd()) {
+  if (!config?.configured) return { ...base };
+  const env = { ...base };
+  // 具体 key 只在内部使用，不进日志、不进 API 响应
+  let raw = {};
+  try {
+    raw = JSON.parse(readFileSync(join(repoRoot, "data", "smshub.json"), "utf8"));
+  } catch {
+    raw = {};
+  }
+  for (const line of ["APPLE", "POE", "AWS", "AMD"]) {
+    env[`${line}_SMS_PROVIDER`] = config.provider;
+    if (raw.api_key) {
+      env[`${line}_SMS_API_KEY`] = raw.api_key;
+      env[`${line}_SMS_KEY`] = raw.api_key;
+    }
+    if (raw.country) env[`${line}_SMS_COUNTRY`] = raw.country;
+    if (raw.operator) env[`${line}_SMS_OPERATOR`] = raw.operator;
+    if (raw.phone) env[`${line}_SMS_PHONE`] = raw.phone;
+  }
+  return env;
+}
+
+/** 余额查询。 */
+export async function smsBalance(repoRoot, fetchImpl = fetch) {
+  const path = join(repoRoot, "data", "smshub.json");
+  if (!existsSync(path)) return { ok: false, error: "还没配置 data/smshub.json" };
+  let file;
+  try {
+    file = JSON.parse(readFileSync(path, "utf8"));
+  } catch (error) {
+    return { ok: false, error: `配置读不了：${error.message}` };
+  }
+  const provider = SMS_PROVIDERS[file.provider];
+  if (!provider) return { ok: false, error: `未知 provider：${file.provider}` };
+  if (provider.fields.includes("api_key") && !file.api_key) return { ok: false, error: "缺 api_key" };
+  try {
+    return { provider: file.provider, ...(await provider.balance(file, fetchImpl)) };
+  } catch (error) {
+    return { ok: false, provider: file.provider, error: error.message };
+  }
+}

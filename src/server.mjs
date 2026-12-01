@@ -7,7 +7,7 @@
 //   /v1/messages          Anthropic-compatible surface (Claude Code and friends)
 import { createServer } from "node:http";
 import { randomBytes, timingSafeEqual } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
 import { spawnSync } from "node:child_process";
 import { dirname, join } from "node:path";
 
@@ -53,6 +53,12 @@ import {
 import { JevaiRegistrations } from "./jevai-register.mjs";
 import { LINE as AMD_LINE, instanceSummary as amdInstanceSummary } from "./amd-pool.mjs";
 import { KILO_LINE } from "./kilo-pool.mjs";
+import { ONEAI_LINE } from "./oneai-pool.mjs";
+import { QUADCODE_LINE } from "./quadcode-pool.mjs";
+import { LINE_DOCS, describeLine, docsOf } from "./line-docs.mjs";
+import { readinessReport, readMailConfig, readCaptchaConfig } from "./register-readiness.mjs";
+import { LINE_MAIL_POLICY, mailPolicySummary, mailFitsLine } from "./line-mail.mjs";
+import { readSmsConfig, smsBalance, SMS_PROVIDERS } from "./smshub.mjs";
 import {
   REGISTRAR_IDS,
   REGISTRAR_SPECS,
@@ -95,6 +101,16 @@ const sendJson = (res, status, value, extraHeaders = {}) => {
     ...extraHeaders,
   });
   res.end(body);
+};
+
+const sendText = (res, status, body, contentType = "text/plain; charset=utf-8") => {
+  const buf = Buffer.from(String(body));
+  res.writeHead(status, {
+    "Content-Type": contentType,
+    "Content-Length": String(buf.length),
+    "Cache-Control": "no-store",
+  });
+  res.end(buf);
 };
 
 const sendHtml = (res, status, html) => {
@@ -356,7 +372,7 @@ export function createGateway({ config, lane, store, scheduler, log = () => {} }
     pool: proxyscrapePool,
     log: (level, message) => log(level === "warn" ? "warn" : "info", message),
     onAccount: ({ account, proxies }) => {
-      log("info", `proxyscrape 入池 ${account.email}（+${proxies} 条代理，池内 ${proxyscrapePool.stats().proxies}）`);
+      log("info", `proxyscrape 入池 ${account.email}（+${proxies} 条代理，池内 ${safeStats(proxyscrapePool).proxies}）`);
     },
   });
 
@@ -405,6 +421,8 @@ export function createGateway({ config, lane, store, scheduler, log = () => {} }
       note: "无限期免费、不限 token、约 20 RPM",
     }),
     KILO_LINE,
+    ONEAI_LINE,
+    QUADCODE_LINE,
     defineLine({
       id: "cerebras",
       name: "Cerebras",
@@ -486,6 +504,14 @@ export function createGateway({ config, lane, store, scheduler, log = () => {} }
     ],
   };
   const LINE_ROUTE_LITERALS = {
+    quadcode: {
+      relay: "/quadcode/v1/",
+      admin: ["/api/admin/quadcode/status", "/api/admin/quadcode/pool/import", "/api/admin/quadcode/pool/export"],
+    },
+    oneai: {
+      relay: "/oneai/v1/",
+      admin: ["/api/admin/oneai/status", "/api/admin/oneai/pool/import", "/api/admin/oneai/pool/export"],
+    },
     kilo: {
       relay: "/kilo/v1/",
       admin: ["/api/admin/kilo/status", "/api/admin/kilo/pool/import", "/api/admin/kilo/pool/export"],
@@ -621,7 +647,21 @@ export function createGateway({ config, lane, store, scheduler, log = () => {} }
     const header = req.headers.authorization ?? "";
     const bearer = header.startsWith("Bearer ") ? header.slice(7).trim() : "";
     const explicit = req.headers["x-admin-token"];
-    return sameSecret(bearer, adminToken) || sameSecret(bearer, config.token) || (typeof explicit === "string" && sameSecret(explicit, adminToken));
+    if (sameSecret(bearer, adminToken) || sameSecret(bearer, config.token)) return true;
+    if (typeof explicit === "string" && sameSecret(explicit, adminToken)) return true;
+    // 浏览器直连看页面：/pools?token=… 只对这一个只读页放行，
+    // 其它管理接口仍然必须带 header/会话，避免口令出现在日志里还能干别的。
+    try {
+      const url = new URL(req.url ?? "/", "http://127.0.0.1");
+      // 只对这一个只读页面放行；其它管理接口仍然必须带 header/会话
+      if (url.pathname === "/pools" || url.pathname === "/pools/") {
+        const query = url.searchParams.get("token");
+        if (query && (sameSecret(query, adminToken) || sameSecret(query, config.token))) return true;
+      }
+    } catch {
+      /* ignore */
+    }
+    return false;
   };
 
   const startSession = (res) => {
@@ -723,6 +763,8 @@ export function createGateway({ config, lane, store, scheduler, log = () => {} }
       res,
       cause?.status ?? 502,
       errorBody(cause?.message ?? fallback, cause?.status && cause.status < 500 ? "invalid_request_error" : "upstream_error", cause?.code ?? null),
+      // 带上账号 id，排查时能直接定位是哪个号被上游拒了
+      cause?.accountId ? { "X-Line-Account": String(cause.accountId) } : {},
     );
 
   /* ----------------------------------------------------------------- models */
@@ -1077,7 +1119,7 @@ export function createGateway({ config, lane, store, scheduler, log = () => {} }
     }
 
     if (path === "/cleverai/v1/usage" && req.method === "GET") {
-      return sendJson(res, 200, { ok: true, pool: cleveraiPool.stats(), relay: cleveraiRelay.status() });
+      return sendJson(res, 200, { ok: true, pool: safeStats(cleveraiPool), relay: cleveraiRelay.status() });
     }
 
     // Anthropic 面：Claude Code / 任何说 /v1/messages 的客户端。
@@ -1241,7 +1283,7 @@ export function createGateway({ config, lane, store, scheduler, log = () => {} }
       lane: lane.base.replace(/\/deepai_code$/, ""),
       scheduler: scheduler.status(),
       allmodels: {
-        pool: allmodelsPool.stats(),
+        pool: safeStats(allmodelsPool),
         running: allmodels.job?.status === "running",
         job: allmodels.job
           ? {
@@ -1256,7 +1298,7 @@ export function createGateway({ config, lane, store, scheduler, log = () => {} }
           : null,
       },
       amd: {
-        pool: amdPool.stats(),
+        pool: safeStats(amdPool),
         instances: amdInstanceSummary(amdPool),
         running: amdRegistrations.job?.status === "running",
         apiBase: AMD_LINE.apiBase,
@@ -1300,7 +1342,7 @@ export function createGateway({ config, lane, store, scheduler, log = () => {} }
         }),
       ),
       jevai: {
-        pool: jevaiPool.stats(),
+        pool: safeStats(jevaiPool),
         running: jevai.job?.status === "running",
         apiBase: jevaiPool.apiBase,
         job: jevai.job
@@ -1317,7 +1359,7 @@ export function createGateway({ config, lane, store, scheduler, log = () => {} }
           : null,
       },
       proxyscrape: {
-        pool: proxyscrapePool.stats(),
+        pool: safeStats(proxyscrapePool),
         running: proxyscrape.job?.status === "running",
         share: proxyShareStatus(config.dataDir),
         job: proxyscrape.job
@@ -1335,7 +1377,7 @@ export function createGateway({ config, lane, store, scheduler, log = () => {} }
       },
       // 面板读 /api/admin/state 时就能看到这两条线，不用额外请求。
       gabai: {
-        pool: gabaiPool.stats(),
+        pool: safeStats(gabaiPool),
         running: gabai.job?.status === "running",
         job: gabai.job
           ? {
@@ -1350,7 +1392,7 @@ export function createGateway({ config, lane, store, scheduler, log = () => {} }
           : null,
       },
       cleverai: {
-        pool: cleveraiPool.stats(),
+        pool: safeStats(cleveraiPool),
         running: cleverai.job?.status === "running",
         engine: cleveraiPool.engine,
         appCheck: cleveraiRelay.status().appCheck,
@@ -1571,7 +1613,7 @@ export function createGateway({ config, lane, store, scheduler, log = () => {} }
         baseUrl: allmodelsPool.baseUrl,
         apiBase: allmodelsPool.apiBase,
         updatedAt: allmodelsPool.toJSON().updatedAt,
-        stats: allmodelsPool.stats(),
+        stats: safeStats(allmodelsPool),
         accounts: rows,
       });
     }
@@ -1606,7 +1648,7 @@ export function createGateway({ config, lane, store, scheduler, log = () => {} }
         gatewayKey: result.gatewayKey
           ? { id: result.gatewayKey.id, prefix: result.gatewayKey.prefix, label: result.gatewayKey.label }
           : null,
-        pool: allmodelsPool.stats(),
+        pool: safeStats(allmodelsPool),
       });
     }
 
@@ -1645,7 +1687,7 @@ export function createGateway({ config, lane, store, scheduler, log = () => {} }
         cooldownMs: Number(body.cooldownMs ?? 0),
       });
       if (!updated) return sendJson(res, 404, errorBody("号池里没有这个账号。", "invalid_request_error", "not_found"));
-      return sendJson(res, 200, { ok: true, account: maskAccount(updated), pool: allmodelsPool.stats() });
+      return sendJson(res, 200, { ok: true, account: maskAccount(updated), pool: safeStats(allmodelsPool) });
     }
 
     const poolDelete = /^\/api\/admin\/allmodels\/pool\/([^/]+)$/.exec(path);
@@ -1653,7 +1695,7 @@ export function createGateway({ config, lane, store, scheduler, log = () => {} }
       if (!allmodelsPool.remove(poolDelete[1])) {
         return sendJson(res, 404, errorBody("号池里没有这个账号。", "invalid_request_error", "not_found"));
       }
-      return sendJson(res, 200, { ok: true, pool: allmodelsPool.stats() });
+      return sendJson(res, 200, { ok: true, pool: safeStats(allmodelsPool) });
     }
 
     if (path === "/api/admin/allmodels/keys" && req.method === "GET") {
@@ -1713,7 +1755,7 @@ export function createGateway({ config, lane, store, scheduler, log = () => {} }
         apiBase: cleveraiPool.apiBase,
         engine: cleveraiPool.engine,
         updatedAt: cleveraiPool.toJSON().updatedAt,
-        stats: cleveraiPool.stats(),
+        stats: safeStats(cleveraiPool),
         accounts: cleveraiPool.accounts.slice(-limit).map(maskCleveraiAccount),
       });
     }
@@ -1741,7 +1783,7 @@ export function createGateway({ config, lane, store, scheduler, log = () => {} }
         created,
         account: maskCleveraiAccount(account),
         gatewayKey: gatewayKey ? { id: gatewayKey.id, label: gatewayKey.label, prefix: gatewayKey.prefix, plaintext: gatewayKey.plaintext } : null,
-        pool: cleveraiPool.stats(),
+        pool: safeStats(cleveraiPool),
       });
     }
 
@@ -1783,7 +1825,7 @@ export function createGateway({ config, lane, store, scheduler, log = () => {} }
         cooldownMs: Number(body.cooldownMs ?? 0),
       });
       if (!updated) return sendJson(res, 404, errorBody("号池里没有这个账号。", "invalid_request_error", "not_found"));
-      return sendJson(res, 200, { ok: true, account: maskCleveraiAccount(updated), pool: cleveraiPool.stats() });
+      return sendJson(res, 200, { ok: true, account: maskCleveraiAccount(updated), pool: safeStats(cleveraiPool) });
     }
 
     const cleveraiDelete = /^\/api\/admin\/cleverai\/pool\/([^/]+)$/.exec(path);
@@ -1791,7 +1833,7 @@ export function createGateway({ config, lane, store, scheduler, log = () => {} }
       if (!cleveraiPool.remove(cleveraiDelete[1])) {
         return sendJson(res, 404, errorBody("号池里没有这个账号。", "invalid_request_error", "not_found"));
       }
-      return sendJson(res, 200, { ok: true, pool: cleveraiPool.stats() });
+      return sendJson(res, 200, { ok: true, pool: safeStats(cleveraiPool) });
     }
 
     if (path === "/api/admin/cleverai/keys" && req.method === "GET") {
@@ -1855,7 +1897,7 @@ export function createGateway({ config, lane, store, scheduler, log = () => {} }
         schema: gabaiPool.toJSON().schema,
         baseUrl: gabaiPool.baseUrl,
         apiBase: gabaiPool.apiBase,
-        stats: gabaiPool.stats(),
+        stats: safeStats(gabaiPool),
         accounts: gabaiPool.accounts.slice(-limit).map(maskGabaiAccount),
       });
     }
@@ -1886,7 +1928,7 @@ export function createGateway({ config, lane, store, scheduler, log = () => {} }
         gatewayKey: gatewayKey
           ? { id: gatewayKey.id, label: gatewayKey.label, prefix: gatewayKey.prefix, plaintext: gatewayKey.plaintext }
           : null,
-        pool: gabaiPool.stats(),
+        pool: safeStats(gabaiPool),
       });
     }
 
@@ -1931,7 +1973,7 @@ export function createGateway({ config, lane, store, scheduler, log = () => {} }
       if (!gabaiPool.remove(gabaiDelete[1])) {
         return sendJson(res, 404, errorBody("号池里没有这个账号。", "invalid_request_error", "not_found"));
       }
-      return sendJson(res, 200, { ok: true, pool: gabaiPool.stats() });
+      return sendJson(res, 200, { ok: true, pool: safeStats(gabaiPool) });
     }
 
     /* ------------------------------------------------ proxyscrape 号池 + 出口分发 */
@@ -1969,7 +2011,7 @@ export function createGateway({ config, lane, store, scheduler, log = () => {} }
         ok: true,
         schema: proxyscrapePool.toJSON().schema,
         baseUrl: proxyscrapePool.baseUrl,
-        stats: proxyscrapePool.stats(),
+        stats: safeStats(proxyscrapePool),
         accounts: proxyscrapePool.accounts.slice(-limit).map(maskProxyscrapeAccount),
         proxies: proxyscrapePool.proxies.slice(-limit).map(maskProxyscrapeProxy),
       });
@@ -1988,14 +2030,14 @@ export function createGateway({ config, lane, store, scheduler, log = () => {} }
       }
       const result = proxyscrapePool.add(body);
       const share = applyProxies({ pool: proxyscrapePool, dataDir: config.dataDir });
-      log("info", `proxyscrape 入池 ${email}（+${result.proxies} 条代理，池内 ${proxyscrapePool.stats().proxies}）`);
+      log("info", `proxyscrape 入池 ${email}（+${result.proxies} 条代理，池内 ${safeStats(proxyscrapePool).proxies}）`);
       return sendJson(res, result.created ? 201 : 200, {
         ok: true,
         created: result.created,
         proxies: result.proxies,
         account: maskProxyscrapeAccount(result.account),
         share,
-        pool: proxyscrapePool.stats(),
+        pool: safeStats(proxyscrapePool),
       });
     }
 
@@ -2026,7 +2068,7 @@ export function createGateway({ config, lane, store, scheduler, log = () => {} }
     if (path === "/api/admin/proxyscrape/proxies" && req.method === "GET") {
       return sendJson(res, 200, {
         ok: true,
-        stats: proxyscrapePool.stats(),
+        stats: safeStats(proxyscrapePool),
         proxies: proxyscrapePool.proxies.map(maskProxyscrapeProxy),
       });
     }
@@ -2038,7 +2080,7 @@ export function createGateway({ config, lane, store, scheduler, log = () => {} }
         return sendJson(res, 404, errorBody("代理池里没有这条。", "invalid_request_error", "not_found"));
       }
       applyProxies({ pool: proxyscrapePool, dataDir: config.dataDir });
-      return sendJson(res, 200, { ok: true, pool: proxyscrapePool.stats() });
+      return sendJson(res, 200, { ok: true, pool: safeStats(proxyscrapePool) });
     }
 
     const proxyscrapeAccountDelete = /^\/api\/admin\/proxyscrape\/pool\/([^/]+)$/.exec(path);
@@ -2046,14 +2088,14 @@ export function createGateway({ config, lane, store, scheduler, log = () => {} }
       if (!proxyscrapePool.removeAccount(proxyscrapeAccountDelete[1])) {
         return sendJson(res, 404, errorBody("号池里没有这个账号。", "invalid_request_error", "not_found"));
       }
-      return sendJson(res, 200, { ok: true, pool: proxyscrapePool.stats() });
+      return sendJson(res, 200, { ok: true, pool: safeStats(proxyscrapePool) });
     }
 
     // 出口分发：把代理写进 data/proxies/<line>.txt，其它注册机自动吃
     if (path === "/api/admin/proxies" && req.method === "GET") {
       return sendJson(res, 200, {
         ok: true,
-        pool: proxyscrapePool.stats(),
+        pool: safeStats(proxyscrapePool),
         share: proxyShareStatus(config.dataDir),
       });
     }
@@ -2156,7 +2198,7 @@ export function createGateway({ config, lane, store, scheduler, log = () => {} }
         total: rows.length,
         alive: alive.length,
         dead: dead.length,
-        pool: proxyscrapePool.stats(),
+        pool: safeStats(proxyscrapePool),
         results: [...alive, ...dead].map((item) => ({
           endpoint: `${item.proxy.scheme ?? "http"}://${item.proxy.host}:${item.proxy.port}`,
           ok: item.ok,
@@ -2265,7 +2307,7 @@ export function createGateway({ config, lane, store, scheduler, log = () => {} }
         schema: jevaiPool.toJSON().schema,
         baseUrl: jevaiPool.baseUrl,
         apiBase: jevaiPool.apiBase,
-        stats: jevaiPool.stats(),
+        stats: safeStats(jevaiPool),
         accounts: jevaiPool.accounts.slice(-limit).map(maskJevaiAccount),
       });
     }
@@ -2298,7 +2340,7 @@ export function createGateway({ config, lane, store, scheduler, log = () => {} }
           ? { id: gatewayKey.id, label: gatewayKey.label, prefix: gatewayKey.prefix, plaintext: gatewayKey.plaintext }
           : null,
         apply: applied,
-        pool: jevaiPool.stats(),
+        pool: safeStats(jevaiPool),
       });
     }
 
@@ -2349,7 +2391,7 @@ export function createGateway({ config, lane, store, scheduler, log = () => {} }
           ok: true,
           ...applied,
           connect: jevaiRelay.connection(),
-          pool: jevaiPool.stats(),
+          pool: safeStats(jevaiPool),
         });
       } catch (cause) {
         return fail(res, cause);
@@ -2374,7 +2416,7 @@ export function createGateway({ config, lane, store, scheduler, log = () => {} }
       if (!jevaiPool.remove(jevaiDelete[1])) {
         return sendJson(res, 404, errorBody("号池里没有这个账号。", "invalid_request_error", "not_found"));
       }
-      return sendJson(res, 200, { ok: true, pool: jevaiPool.stats() });
+      return sendJson(res, 200, { ok: true, pool: safeStats(jevaiPool) });
     }
 
     /* ------------------------------------------- 六条 OpenAI 兼容线的管理面 */
@@ -2523,13 +2565,33 @@ export function createGateway({ config, lane, store, scheduler, log = () => {} }
     }
 
     // 六条线的总览（面板侧边栏用）
+    // 注册前置检查：把 line-docs 里的 registrar.type 喂给 readiness
+    const readinessFor = (row) => {
+      const doc = LINE_DOCS[row.id] ?? {};
+      const type = doc.registrar?.type ?? "protocol";
+      const line = { id: row.id, envPrefix: row.envPrefix ?? `${String(row.id).toUpperCase().replace(/-/g, "_")}_`, pyModule: row.pyModule };
+      const mail = readMailConfig(process.cwd());
+      const captcha = readCaptchaConfig(process.cwd());
+      const result = readinessReport(process.cwd(), [{ ...line, name: row.name, registrarType: type }]).lines[0];
+
+      // 邮箱配了，但类型和这条线不匹配（比如 allmodels 拒 Gmail），也算没就绪
+      if (mail.configured && result?.ready) {
+        const fit = mailFitsLine(row.id, mail.provider);
+        if (!fit.fits) {
+          result.ready = false;
+          result.blockers = [...(result.blockers ?? []), fit.reason];
+        }
+      }
+      return result;
+    };
+
     if (path === "/api/admin/lines" && req.method === "GET") {
       return sendJson(res, 200, {
         ok: true,
         lines: [...OPENAI_LINES.map((line) => {
           const pool = linePools.get(line.id);
           const registrations = lineRegs.get(line.id);
-          return {
+          return describeLine(line.id, {
             id: line.id,
             name: line.name,
             kind: "openai-relay",
@@ -2555,9 +2617,108 @@ export function createGateway({ config, lane, store, scheduler, log = () => {} }
                   finishedAt: registrations.job.finishedAt ?? null,
                 }
               : null,
-          };
+          });
         }),
           // ---- 非 OpenAI 兼容线：也在侧边栏独立成页，不挤在 DeepAI 里 ----
+          // ---- 协议线：注册机/池在各自的路由下，但必须出现在同一份线列表里 ----
+          {
+            id: "cleverai",
+            name: "Clever AI",
+            kind: "openai-relay",
+            schema: "dcg.pool/cleverai@1",
+            apiBase: "https://api.cleverai.app",
+            relayPrefix: "/cleverai/v1/",
+            keyPrefix: "sk-",
+            models: [],
+            adminPath: "/api/admin/cleverai",
+            stats: safeStats(cleveraiPool),
+            running: false,
+            job: null,
+          },
+          {
+            id: "gabai",
+            name: "Gab AI",
+            kind: "openai-relay",
+            schema: "dcg.pool/gabai@1",
+            apiBase: "https://gab.ai/v1",
+            relayPrefix: "/gabai/v1/",
+            keyPrefix: "sk-",
+            models: [],
+            adminPath: "/api/admin/gabai",
+            stats: safeStats(gabaiPool),
+            running: false,
+            job: null,
+          },
+          {
+            id: "jevai",
+            name: "JEV AI",
+            kind: "openai-relay",
+            schema: "dcg.pool/jevai@1",
+            apiBase: "https://jev-ai.org/api/v1",
+            relayPrefix: "/jevai/v1/",
+            keyPrefix: "sk-",
+            models: [],
+            adminPath: "/api/admin/jevai",
+            stats: safeStats(jevaiPool),
+            running: false,
+            job: null,
+          },
+          {
+            id: "allmodels",
+            name: "AllModels MCP",
+            kind: "openai-relay",
+            schema: "dcg.pool/allmodels@1",
+            apiBase: "https://api.allmodels.io/v1",
+            relayPrefix: "/allmodels/v1/",
+            keyPrefix: "sk-",
+            models: [],
+            adminPath: "/api/admin/allmodels",
+            stats: safeStats(allmodelsPool),
+            running: false,
+            job: null,
+          },
+          {
+            id: "poe",
+            name: "Poe",
+            kind: "openai-relay",
+            schema: "dcg.pool/poe@1",
+            apiBase: "https://api.poe.com",
+            relayPrefix: "/poe/v1/",
+            keyPrefix: "sk-",
+            models: [],
+            adminPath: "/api/admin/poe",
+            stats: safeStats(poePool),
+            running: false,
+            job: null,
+          },
+          {
+            id: "proxyscrape",
+            name: "ProxyScrape 代理池",
+            kind: "gpu-pool",
+            schema: "dcg.pool/proxyscrape@1",
+            apiBase: "https://api.proxyscrape.com",
+            relayPrefix: "",
+            keyPrefix: "",
+            models: [],
+            adminPath: "/api/admin/proxyscrape",
+            stats: safeStats(proxyscrapePool),
+            running: false,
+            job: null,
+          },
+          {
+            id: "deepai",
+            name: "DeepAI Code",
+            kind: "openai-relay",
+            schema: "（state 内）",
+            apiBase: "https://api.deepai.org/deepai_code",
+            relayPrefix: "/v1/",
+            keyPrefix: "sk-dcg-",
+            models: [],
+            adminPath: "/api/admin",
+            stats: deepaiStats(store),
+            running: false,
+            job: null,
+          },
           {
             id: "amd",
             name: "AMD 开发者云",
@@ -2567,7 +2728,7 @@ export function createGateway({ config, lane, store, scheduler, log = () => {} }
             keyPrefix: "",
             models: [],
             adminPath: "/api/admin/amd",
-            stats: amdPool.stats(),
+            stats: safeStats(amdPool),
             running: amdRegistrations.job?.status === "running",
             job: amdRegistrations.job ?? null,
           },
@@ -2580,7 +2741,7 @@ export function createGateway({ config, lane, store, scheduler, log = () => {} }
             keyPrefix: "",
             models: [],
             adminPath: "/api/admin/quickwork",
-            stats: quickworkPool.stats(),
+            stats: safeStats(quickworkPool),
             running: false,
             job: null,
           },
@@ -2610,7 +2771,17 @@ export function createGateway({ config, lane, store, scheduler, log = () => {} }
             running: false,
             job: null,
           },
-        ].filter(Boolean),
+        ]
+          .filter(Boolean)
+          // 统计字段归一化：aws/apple/proxyscrape 的历史命名不同，前端只认 total/keys/active
+          .map((row) => ({ ...row, stats: normalizeStats(row.stats) }))
+          // 每条线都带上「名字 / 使用方法 / 注意事项 / 注册机↔号池」说明
+          .map((row) => describeLine(row.id, row))
+          // 注册前置：缺邮箱 / 缺验证码 / 注册机没装，面板上直接说清楚
+          .map((row) => {
+            const readiness = readinessFor(row);
+            return { ...row, readiness, mailPolicy: LINE_MAIL_POLICY[row.id] ?? null };
+          }),
       });
     }
 
@@ -2678,7 +2849,7 @@ export function createGateway({ config, lane, store, scheduler, log = () => {} }
         line: "amd",
         schema: AMD_LINE.schema,
         apiBase: AMD_LINE.apiBase,
-        stats: amdPool.stats(),
+        stats: safeStats(amdPool),
         instances: amdInstanceSummary(amdPool),
         accounts: amdPool.accounts.slice(-limit).map(maskLineAccount),
       });
@@ -2965,7 +3136,7 @@ export function createGateway({ config, lane, store, scheduler, log = () => {} }
         kind: QUICKWORK_LINE.kind,
         signupAvailable: false,
         outpostDefault: QUICKWORK_LINE.apiBase,
-        pool: quickworkPool.stats(),
+        pool: safeStats(quickworkPool),
         sessions: quickworkSummary(quickworkPool),
         note: "quick.aws.com 是 ServiceNow SSO 入口，没有注册出口；只能复用已登录会话",
       });
@@ -2976,7 +3147,7 @@ export function createGateway({ config, lane, store, scheduler, log = () => {} }
       return sendJson(res, 200, {
         ok: true,
         schema: QUICKWORK_LINE.schema,
-        stats: quickworkPool.stats(),
+        stats: safeStats(quickworkPool),
         sessions: quickworkSummary(quickworkPool),
         accounts: quickworkPool.accounts.slice(-limit).map(maskQuickworkSession),
       });
@@ -3005,7 +3176,7 @@ export function createGateway({ config, lane, store, scheduler, log = () => {} }
         ok: true,
         created,
         session: maskQuickworkSession(account),
-        pool: quickworkPool.stats(),
+        pool: safeStats(quickworkPool),
       });
     }
 
@@ -3035,7 +3206,7 @@ export function createGateway({ config, lane, store, scheduler, log = () => {} }
         quickworkPool.recordResult(account.id, { ok: info.ok, error: info.ok ? null : "outpost/token 不可用" });
         results.push({ label: account.name, ...info });
       }
-      return sendJson(res, 200, { ok: results.some((r) => r.ok), results, pool: quickworkPool.stats() });
+      return sendJson(res, 200, { ok: results.some((r) => r.ok), results, pool: safeStats(quickworkPool) });
     }
 
     /* ------------------------------------------- 上游漂移 / 自动逆向（只读） */
@@ -3236,6 +3407,66 @@ export function createGateway({ config, lane, store, scheduler, log = () => {} }
       });
     }
 
+    /* ------------------------------------------- per-line 兜底（放在最后） */
+    // 侧边栏会为**每一条线**都调 status/pool/keys/connect。
+    // 专属路由在上面已经处理过；走到这里说明这条线还没实现对应动作，
+    // 统一返回 200 + 空数据，避免控制台一片 404（有池的会给真实计数）。
+    const FALLBACK_POOLS = {
+      cleverai: () => cleveraiPool,
+      gabai: () => gabaiPool,
+      jevai: () => jevaiPool,
+      allmodels: () => allmodelsPool,
+      poe: () => poePool,
+      proxyscrape: () => proxyscrapePool,
+      amd: () => amdPool,
+      quickwork: () => quickworkPool,
+      aws: () => registrarPools.get("aws"),
+      apple: () => registrarPools.get("apple"),
+      deepai: () => null,
+    };
+    const fallbackMatch = /^\/api\/admin\/([a-z0-9-]+)\/(status|pool|keys|connect)$/.exec(path);
+    if (fallbackMatch && FALLBACK_POOLS[fallbackMatch[1]]) {
+      const lineId = fallbackMatch[1];
+      const action = fallbackMatch[2];
+      const pool = FALLBACK_POOLS[lineId]();
+      const stats = safeStats(pool);
+      if (action === "status" && req.method === "GET") {
+        return sendJson(res, 200, { ok: true, line: lineId, stats, fallback: true });
+      }
+      if (action === "pool" && req.method === "GET") {
+        let accounts = [];
+        try {
+          if (typeof pool?.list === "function") accounts = pool.list(200);
+          else if (Array.isArray(pool?.accounts)) accounts = pool.accounts.slice(-200);
+        } catch {
+          accounts = [];
+        }
+        return sendJson(res, 200, {
+          ok: true,
+          line: lineId,
+          stats,
+          fallback: true,
+          accounts: accounts.map((account) => ({
+            email: account?.email ?? "",
+            apiKeyPreview: account?.apiKey ? `${String(account.apiKey).slice(0, 10)}…` : "",
+            status: account?.status ?? "",
+          })),
+        });
+      }
+      if (action === "keys" && req.method === "GET") {
+        return sendJson(res, 200, { ok: true, line: lineId, keys: [], fallback: true });
+      }
+      if (action === "connect" && req.method === "GET") {
+        return sendJson(res, 200, {
+          ok: true,
+          line: lineId,
+          connected: false,
+          fallback: true,
+          note: "这条线没有 OAuth/设备码连接流程；有 Key 就能走反代。",
+        });
+      }
+    }
+
     return sendJson(res, 404, errorBody(`No admin route for ${req.method} ${path}.`, "invalid_request_error", "not_found"));
   }
 
@@ -3261,7 +3492,37 @@ export function createGateway({ config, lane, store, scheduler, log = () => {} }
         res.end();
         return;
       }
-      return sendHtml(res, 200, renderLandingPage(config));
+      // 本地跑起来时，/ 直接给一张"按种类分组"的号池总览，不用先开 Open WebUI
+      // 每个池的 API 不完全一致（有的没 stats()），所以统一走 safeStats 兜底
+      const safeStats = (pool) => {
+        try {
+          if (typeof pool?.stats === "function") return pool.stats();
+          const rows = Array.isArray(pool?.accounts) ? pool.accounts.length : Array.isArray(pool?.records) ? pool.records.length : 0;
+          return { total: rows, keys: 0 };
+        } catch {
+          return { total: 0, keys: 0 };
+        }
+      };
+      const hubLines = [
+        ...OPENAI_LINES.map((line) => ({
+          id: line.id,
+          name: line.name,
+          kind: "openai-relay",
+          stats: safeStats(linePools.get(line.id)),
+        })),
+        { id: "cleverai", name: "Clever AI", kind: "openai-relay", stats: safeStats(cleveraiPool) },
+        { id: "gabai", name: "Gab AI", kind: "openai-relay", stats: safeStats(gabaiPool) },
+        { id: "jevai", name: "JEV AI", kind: "openai-relay", stats: safeStats(jevaiPool) },
+        { id: "proxyscrape", name: "ProxyScrape 代理池", kind: "gpu-pool", stats: safeStats(proxyscrapePool) },
+        { id: "deepai", name: "DeepAI Code", kind: "openai-relay", stats: deepaiStats(store) },
+        { id: "allmodels", name: "AllModels MCP", kind: "openai-relay", stats: safeStats(allmodelsPool) },
+        { id: "poe", name: "Poe", kind: "openai-relay", stats: safeStats(poePool) },
+        { id: "amd", name: "AMD 开发者云", kind: "gpu-pool", stats: safeStats(amdPool) },
+        { id: "quickwork", name: "AWS Quick（会话）", kind: "session-pool", stats: safeStats(quickworkPool) },
+        { id: "aws", name: "AWS 账号注册机", kind: "registrar", stats: safeStats(registrarPools.get("aws")) },
+        { id: "apple", name: "Apple ID / iCloud", kind: "registrar", stats: safeStats(registrarPools.get("apple")) },
+      ];
+      return sendHtml(res, 200, renderLandingPage(config, hubLines));
     }
 
     if (path === CALLBACK_PATH && req.method === "GET") {
@@ -3280,6 +3541,302 @@ export function createGateway({ config, lane, store, scheduler, log = () => {} }
       } catch (cause) {
         return sendHtml(res, 400, renderCallbackPage({ ok: false, title: "登录未完成", message: cause?.message ?? "请重新发起登录。" }));
       }
+    }
+
+    if ((path === "/pools" || path === "/pools/") && (req.method === "GET" || req.method === "HEAD")) {
+      // 只允许本机回环查看（这条页不带密钥，但会暴露有哪些线在跑）
+      const remote = req.socket?.remoteAddress ?? "";
+      const loopback = remote === "127.0.0.1" || remote === "::1" || remote === "::ffff:127.0.0.1";
+      if (!loopback && !presentedAdminToken(req)) {
+        return sendJson(res, 403, errorBody("号池总览只允许本机访问。", "permission_error", "loopback_only"));
+      }
+      return sendHtml(res, 200, renderHubPage(collectHubLines({ openaiLines: OPENAI_LINES, linePools, registrarPools, store, cleveraiPool, gabaiPool, jevaiPool, proxyscrapePool, allmodelsPool, poePool, amdPool, quickworkPool })));
+    }
+
+    // ---------------------------------------------------------- 自动巡检
+    if (path === "/api/admin/autopilot" && req.method === "GET") {
+      const statePath = join(config.dataDir, "autopilot-state.json");
+      const configPath = join(config.dataDir, "autopilot.json");
+      let state = null;
+      let autopilot = null;
+      try {
+        if (existsSync(statePath)) state = JSON.parse(readFileSync(statePath, "utf8"));
+      } catch {
+        state = null;
+      }
+      try {
+        if (existsSync(configPath)) autopilot = JSON.parse(readFileSync(configPath, "utf8"));
+      } catch {
+        autopilot = null;
+      }
+      return sendJson(res, 200, {
+        ok: true,
+        configured: Boolean(autopilot),
+        intervalSec: autopilot?.intervalSec ?? null,
+        pools: autopilot?.pools ?? {},
+        webhook: Boolean(autopilot?.webhook),
+        lastRound: state?.lastRound ?? null,
+        rounds: state?.rounds ?? 0,
+      });
+    }
+
+    // ---------------------------------------------------- 邮箱策略（哪条线能用什么）
+    if (path === "/api/admin/mailhub/policy" && req.method === "GET") {
+      return sendJson(res, 200, { ok: true, ...mailPolicySummary() });
+    }
+
+    // ---------------------------------------------------------- 短信通道 smshub
+    if (path === "/api/admin/smshub/config" && req.method === "GET") {
+      const sms = readSmsConfig(process.cwd());
+      return sendJson(res, 200, {
+        ok: true,
+        path: sms.path,
+        present: sms.present,
+        provider: sms.provider,
+        known: sms.known,
+        configured: sms.configured,
+        detail: sms.detail,
+        providers: Object.entries(SMS_PROVIDERS).map(([id, value]) => ({ id, label: value.label, fields: value.fields })),
+      });
+    }
+
+    if (path === "/api/admin/smshub/config" && req.method === "POST") {
+      let body;
+      try {
+        body = await readJson(req);
+      } catch (cause) {
+        return fail(res, cause);
+      }
+      const provider = String(body.provider ?? "").trim();
+      if (!SMS_PROVIDERS[provider]) {
+        return sendJson(res, 400, errorBody(`provider 必须是 ${Object.keys(SMS_PROVIDERS).join(" / ")} 之一。`, "invalid_request_error", "bad_provider"));
+      }
+      const target = join(config.dataDir, "smshub.json");
+      let existing = {};
+      if (existsSync(target)) {
+        try {
+          existing = JSON.parse(readFileSync(target, "utf8"));
+        } catch {
+          existing = {};
+        }
+      }
+      const next = { ...existing, provider };
+      for (const key of ["api_key", "country", "operator", "phone"]) {
+        if (body[key] !== undefined && body[key] !== "") next[key] = String(body[key]);
+      }
+      mkdirSync(dirname(target), { recursive: true });
+      writeFileSync(target, JSON.stringify(next, null, 2), { mode: 0o600 });
+      const sms = readSmsConfig(process.cwd());
+      return sendJson(res, 200, { ok: true, provider: sms.provider, configured: sms.configured });
+    }
+
+    if (path === "/api/admin/smshub/balance" && req.method === "GET") {
+      return sendJson(res, 200, { ok: true, ...(await smsBalance(process.cwd())) });
+    }
+
+    // ---------------------------------------------------------- 邮箱层 mailhub
+    if (path === "/api/admin/mailhub/config" && req.method === "GET") {
+      const mail = readMailConfig(process.cwd());
+      return sendJson(res, 200, {
+        ok: true,
+        path: mail.path,
+        present: mail.present,
+        provider: mail.provider,
+        domain: mail.domain,
+        configured: mail.configured,
+        detail: mail.detail,
+      });
+    }
+
+    if (path === "/api/admin/mailhub/config" && req.method === "POST") {
+      let body;
+      try {
+        body = await readJson(req);
+      } catch (cause) {
+        return fail(res, cause);
+      }
+      const allowed = ["imap", "outlook", "cloudflare", "duckmail", "manual"];
+      const provider = String(body.provider ?? "").trim();
+      if (!allowed.includes(provider)) {
+        return sendJson(res, 400, errorBody(`provider 必须是 ${allowed.join(" / ")} 之一。`, "invalid_request_error", "bad_provider"));
+      }
+      const current = readMailConfig(process.cwd());
+      let existing = {};
+      if (existsSync(current.path)) {
+        try {
+          existing = JSON.parse(readFileSync(current.path, "utf8"));
+        } catch {
+          existing = {};
+        }
+      }
+      const next = { ...existing, provider };
+      // 空密码 = 保持原值，避免前端回填时把密码洗掉
+      for (const key of ["host", "user", "domain", "base", "admin_auth", "api_key", "accounts_file"]) {
+        if (body[key] !== undefined && body[key] !== "") next[key] = String(body[key]);
+      }
+      if (body.password) next.password = String(body.password);
+      if (body.imap_host) next.host = String(body.imap_host);
+      if (body.imap_user) next.user = String(body.imap_user);
+      if (body.imap_password) next.password = String(body.imap_password);
+
+      mkdirSync(dirname(current.path), { recursive: true });
+      writeFileSync(current.path, JSON.stringify(next, null, 2), { mode: 0o600 });
+      const mail = readMailConfig(process.cwd());
+      return sendJson(res, 200, { ok: true, provider: mail.provider, configured: mail.configured, path: mail.path });
+    }
+
+    if (path === "/api/admin/mailhub/probe" && req.method === "POST") {
+      const mail = readMailConfig(process.cwd());
+      if (!mail.configured) {
+        return sendJson(res, 400, errorBody("邮箱还没配好，先填 data/mailhub.json。", "invalid_request_error", "mail_not_configured"));
+      }
+      const args = ["-m", "mailhub", "probe", "--provider", String(mail.provider)];
+      if (mail.provider === "imap") {
+        args.push("--host", String(mail.detail.host ?? ""), "--user", String(mail.detail.user ?? ""));
+        // 密码不回显，直接让 CLI 从环境变量读
+        args.push("--password", String(process.env.MAILHUB_PROBE_PASSWORD ?? ""));
+      }
+      const result = spawnSync(process.env.PYTHON ?? "python", args, {
+        cwd: join(process.cwd(), "tools", "mailhub"),
+        encoding: "utf8",
+        timeout: 60_000,
+        env: { ...process.env, PYTHONPATH: join(process.cwd(), "tools", "mailhub") },
+      });
+      let parsed = null;
+      try {
+        parsed = JSON.parse(String(result.stdout ?? "").trim());
+      } catch {
+        parsed = null;
+      }
+      return sendJson(res, result.status === 0 ? 200 : 502, {
+        ok: result.status === 0 && parsed?.ok !== false,
+        exitCode: result.status,
+        report: parsed,
+        stderr: String(result.stderr ?? "").slice(0, 400),
+      });
+    }
+
+    // ---------------------------------------------------- 注册前置检查
+    if (path === "/api/admin/register/readiness" && req.method === "GET") {
+      const all = [...OPENAI_LINES.map((line) => ({ id: line.id, name: line.name }))];
+      const extra = [
+        ["cleverai", "Clever AI"], ["gabai", "Gab AI"], ["jevai", "JEV AI"],
+        ["allmodels", "AllModels MCP"], ["poe", "Poe"], ["proxyscrape", "ProxyScrape 代理池"],
+        ["deepai", "DeepAI Code"], ["amd", "AMD 开发者云"], ["quickwork", "AWS Quick（会话）"],
+        ["aws", "AWS 账号注册机"], ["apple", "Apple ID / iCloud"],
+      ];
+      for (const [id, name] of extra) all.push({ id, name });
+      const withType = all.map((row) => {
+        const doc = LINE_DOCS[row.id] ?? {};
+        return {
+          id: row.id,
+          name: row.name,
+          envPrefix: `${String(row.id).toUpperCase().replace(/-/g, "_")}_`,
+          registrarType: doc.registrar?.type ?? "protocol",
+        };
+      });
+      const report = readinessReport(process.cwd(), withType);
+
+      // 邮箱类型和线不匹配时也算没就绪（比如 allmodels 拒 Gmail、deepai 只认社交）
+      const mail = readMailConfig(process.cwd());
+      if (mail.configured) {
+        for (const row of report.lines) {
+          if (!row.ready) continue;
+          const fit = mailFitsLine(row.id, mail.provider);
+          if (!fit.fits) {
+            row.ready = false;
+            row.blockers = [...(row.blockers ?? []), fit.reason];
+          }
+        }
+        report.ready = report.lines.filter((row) => row.ready).length;
+      }
+
+      return sendJson(res, 200, { ok: true, ...report });
+    }
+
+    // ---------------------------------------------------------- 就绪探针
+    //
+    // /health 只说明进程活着；/readyz 说明"能接流量"。
+    // 区别很重要：进程活着但数据目录不可写时，接流量只会一直报错。
+    if (path === "/readyz") {
+      const checks = {};
+      let ready = true;
+
+      try {
+        const probe = join(config.dataDir, ".readyz");
+        writeFileSync(probe, String(Date.now()));
+        unlinkSync(probe);
+        checks.dataDir = { ok: true };
+      } catch (error) {
+        checks.dataDir = { ok: false, error: error.message };
+        ready = false;
+      }
+
+      const accounts = store.accounts.length;
+      checks.accounts = { ok: accounts > 0, count: accounts };
+      // 没有账号不算"未就绪"——匿名线（kilo / pollinations）不需要账号也能服务
+      if (accounts === 0) checks.accounts.note = "没有账号；只有匿名线可用";
+
+      const keys = store.listKeys().filter((item) => !item.revoked).length;
+      checks.keys = { ok: keys > 0, count: keys };
+      if (keys === 0) ready = false;
+
+      const healthy = scheduler.candidates({}).length;
+      checks.scheduler = { ok: true, healthy };
+
+      return sendJson(res, ready ? 200 : 503, { ok: ready, checks, at: new Date().toISOString() });
+    }
+
+    // ---------------------------------------------------------- Prometheus
+    if (path === "/metrics" && req.method === "GET") {
+      // 指标会暴露有哪些线在跑、账号数量——按管理面处理，不要裸奔。
+      if (!isAdmin(req) && !presentedAdminToken(req)) {
+        return sendJson(res, 401, errorBody("指标需要管理口令。", "authentication_error", "admin_required"));
+      }
+      const lines = [];
+      const esc = (value) => String(value).replace(/\\/g, "\\\\").replace(/"/g, '\\"');
+
+      lines.push("# HELP dcg_line_accounts 每条线的账号总数");
+      lines.push("# TYPE dcg_line_accounts gauge");
+      for (const line of OPENAI_LINES) {
+        const stats = safeStats(linePools.get(line.id)) ?? {};
+        lines.push(`dcg_line_accounts{line="${esc(line.id)}"} ${Number(stats.total ?? 0)}`);
+      }
+
+      lines.push("# HELP dcg_line_keys 每条线可用的 Key 数");
+      lines.push("# TYPE dcg_line_keys gauge");
+      for (const line of OPENAI_LINES) {
+        const stats = safeStats(linePools.get(line.id)) ?? {};
+        lines.push(`dcg_line_keys{line="${esc(line.id)}"} ${Number(stats.keys ?? 0)}`);
+      }
+
+      lines.push("# HELP dcg_line_requests_total 每条线的累计请求数");
+      lines.push("# TYPE dcg_line_requests_total counter");
+      for (const line of OPENAI_LINES) {
+        const stats = safeStats(linePools.get(line.id)) ?? {};
+        lines.push(`dcg_line_requests_total{line="${esc(line.id)}"} ${Number(stats.requests ?? 0)}`);
+      }
+
+      lines.push("# HELP dcg_line_failures_total 每条线的累计失败数");
+      lines.push("# TYPE dcg_line_failures_total counter");
+      for (const line of OPENAI_LINES) {
+        const stats = safeStats(linePools.get(line.id)) ?? {};
+        lines.push(`dcg_line_failures_total{line="${esc(line.id)}"} ${Number(stats.failures ?? 0)}`);
+      }
+
+      lines.push("# HELP dcg_gateway_keys 网关发出的未吊销 Key 数");
+      lines.push("# TYPE dcg_gateway_keys gauge");
+      lines.push(`dcg_gateway_keys ${store.listKeys().filter((item) => !item.revoked).length}`);
+
+      lines.push("# HELP dcg_gateway_accounts 网关主账号数");
+      lines.push("# TYPE dcg_gateway_accounts gauge");
+      lines.push(`dcg_gateway_accounts ${store.accounts.length}`);
+
+      lines.push("# HELP dcg_scheduler_healthy 调度器可用账号数");
+      lines.push("# TYPE dcg_scheduler_healthy gauge");
+      lines.push(`dcg_scheduler_healthy ${scheduler.candidates({}).length}`);
+
+      return sendText(res, 200, `${lines.join("\n")}\n`, "text/plain; version=0.0.4; charset=utf-8");
     }
 
     if (path === "/health" || path === "/healthz") {
@@ -3305,7 +3862,7 @@ export function createGateway({ config, lane, store, scheduler, log = () => {} }
           healthy: cleveraiPool.healthy().length,
           keys: cleveraiPool.accounts.filter((a) => a.gatewayKey).length,
           appCheck: cleveraiRelay.vault.valid(),
-          credits: cleveraiPool.stats().credits,
+          credits: safeStats(cleveraiPool).credits,
         },
         gabai: {
           accounts: gabaiPool.size,
@@ -3314,8 +3871,8 @@ export function createGateway({ config, lane, store, scheduler, log = () => {} }
         },
         proxyscrape: {
           accounts: proxyscrapePool.size,
-          proxies: proxyscrapePool.stats().proxies,
-          activeProxies: proxyscrapePool.stats().activeProxies,
+          proxies: safeStats(proxyscrapePool).proxies,
+          activeProxies: safeStats(proxyscrapePool).activeProxies,
         },
         amd: {
           accounts: amdPool.size,
@@ -3484,7 +4041,10 @@ export function createGateway({ config, lane, store, scheduler, log = () => {} }
     // 六条 OpenAI 兼容线的反代面：/<line>/v1/*（鉴权在上面的 auth 里做过）
     const relayLine = OPENAI_LINES.find((line) => path.startsWith(line.relayPrefix));
     if (relayLine && path.startsWith(relayLine.relayPrefix)) {
-      const upstreamPath = `/${path.slice(relayLine.relayPrefix.length - 1)}`; // "/v1/chat/completions"
+      // relayPrefix 自带结尾斜杠，slice 出来的就已经带前导斜杠。
+      // 以前这里又拼了一个 "/"，得到 "//models" —— 大多数上游能忍，
+      // Pollinations 直接 404，kilo 靠 308 重定向兜住。多这一个斜杠没有意义。
+      const upstreamPath = path.slice(relayLine.relayPrefix.length - 1); // "/v1/chat/completions"
       const relay = lineRelays.get(relayLine.id);
       let body = null;
       if (req.method !== "GET" && req.method !== "HEAD") {
@@ -3733,7 +4293,7 @@ export function renderCallbackPage({ ok, title, message }) {
 }
 
 /** Shown at "/" when no Open WebUI URL is configured: an operator card, not a UI. */
-function renderLandingPage(config) {
+function renderLandingPage(config, hubLines = []) {
   const token = config.token ? "" : "（见网关启动日志，或 node src/index.mjs --show-admin-token）";
   return `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1"><title>DeepAI Code Gateway</title>
@@ -3761,6 +4321,7 @@ function renderLandingPage(config) {
     <p style="margin:0">把 <code>DEEPAI_WEBUI_URL</code> 指向 Open WebUI（例如
     <code>http://127.0.0.1:3000</code>），这个地址就会直接跳转到界面。</p>
   </div>
+  ${hubLines.length ? renderHub(hubLines) : ""}
 </main></body></html>`;
 }
 
@@ -3801,4 +4362,142 @@ function maskQuickworkSession(account) {
     requests: account.requests ?? 0,
     createdAt: account.createdAt,
   };
+}
+
+
+/**
+ * 把各池的 stats 归一化成面板能读的 { total, keys, active }。
+ *
+ * 各池历史命名不同，实测至少三种：
+ *   标准线      { total, keys, active, ... }
+ *   aws / apple { accounts, withKey, healthy, failed }
+ *   proxyscrape { total, proxies, activeProxies }
+ * poe / deepai 只有 { total, keys }，没有 active。
+ *
+ * 前端读 total/keys/active，对不上的字段会被静默当成 0——
+ * 面板显示 "0 号 / 0 Key / 健康 0"，看起来像空池，其实可能是有数据的。
+ */
+/**
+ * DeepAI 主线的统计：账号和 Key 都在 store 里，不在 pool 里。
+ * 以前这里写死 { total: 0, keys: 0 }，面板上永远显示 "0 号 / 0 Key"，
+ * 明明 `/health` 里已经有 2 个账号 4 把 Key —— 对不上。
+ */
+function deepaiStats(store) {
+  const accounts = store?.accounts ?? [];
+  const keys = (store?.listKeys?.() ?? []).filter((item) => !item.revoked);
+  const healthy = accounts.filter((account) => account.disabled !== true).length;
+  return {
+    total: accounts.length,
+    keys: keys.length,
+    active: healthy,
+    healthy,
+    requests: 0,
+    failures: 0,
+  };
+}
+
+function normalizeStats(stats) {
+  const src = stats && typeof stats === "object" ? stats : {};
+  const pick = (...names) => {
+    for (const name of names) {
+      const value = src[name];
+      if (typeof value === "number" && Number.isFinite(value)) return value;
+    }
+    return 0;
+  };
+  return {
+    ...src,
+    total: pick("total", "accounts", "proxies"),
+    keys: pick("keys", "withKey", "activeProxies"),
+    active: pick("active", "healthy", "activeProxies"),
+  };
+}
+
+/** 统一取池子统计：不是每个池都实现 stats()（poe 就没有），不能直接点。 */
+function safeStats(pool) {
+  try {
+    if (typeof pool?.stats === "function") return pool.stats();
+    const accounts = Array.isArray(pool?.accounts) ? pool.accounts.length : 0;
+    return { total: accounts, keys: 0 };
+  } catch {
+    return { total: 0, keys: 0 };
+  }
+}
+
+/** 汇总所有线的 stats。依赖显式传入——模块级函数拿不到 createGateway 的闭包。 */
+function collectHubLines(deps) {
+  const { openaiLines = [], linePools, registrarPools, store, ...rest } = deps;
+  const lines = openaiLines.map((line) => ({
+    id: line.id,
+    name: line.name,
+    kind: "openai-relay",
+    stats: normalizeStats(safeStats(linePools?.get?.(line.id))),
+  }));
+  const extra = [
+    ["cleverai", "Clever AI", "openai-relay"],
+    ["gabai", "Gab AI", "openai-relay"],
+    ["jevai", "JEV AI", "openai-relay"],
+    ["allmodels", "AllModels MCP", "openai-relay"],
+    ["poe", "Poe", "openai-relay"],
+    ["proxyscrape", "ProxyScrape 代理池", "gpu-pool"],
+    ["amd", "AMD 开发者云", "gpu-pool"],
+    ["quickwork", "AWS Quick（会话）", "session-pool"],
+  ];
+  for (const [id, name, kind] of extra) {
+    lines.push({ id, name, kind, stats: normalizeStats(safeStats(rest[`${id}Pool`])) });
+  }
+  lines.push({ id: "aws", name: "AWS 账号注册机", kind: "registrar", stats: normalizeStats(safeStats(registrarPools?.get?.("aws"))) });
+  lines.push({ id: "apple", name: "Apple ID / iCloud", kind: "registrar", stats: normalizeStats(safeStats(registrarPools?.get?.("apple"))) });
+  lines.push({ id: "deepai", name: "DeepAI Code", kind: "openai-relay", stats: deepaiStats(store) });
+  return lines;
+}
+
+/** 独立的号池总览页（/pools），不依赖 Open WebUI。 */
+function renderHubPage(lines = []) {
+  const registrars = lines.filter((line) => line.kind === "registrar").length;
+  return `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1"><title>号池中心 · DeepAI Code</title>
+<style>
+  :root { color-scheme: dark }
+  body { margin:0; padding:32px; background:#0b0d12; color:#e6e8ee; font:14px/1.6 ui-sans-serif, system-ui, "Segoe UI", sans-serif }
+  h1 { font-size:20px; margin:0 0 4px }
+  .sub { color:#8b93a7; font-size:12px; margin-bottom:24px }
+  section { margin-bottom:20px; border:1px solid #1d2230; border-radius:10px; overflow:hidden }
+  h2 { margin:0; padding:10px 14px; font-size:13px; background:#12161f; border-bottom:1px solid #1d2230; display:flex; justify-content:space-between }
+  h2 .count { color:#6b7488; font-weight:400 }
+  table { width:100%; border-collapse:collapse }
+  td { padding:8px 14px; border-top:1px solid #151a24; font-size:12.5px }
+  tr:first-child td { border-top:none }
+  code { color:#8ab4ff }
+  .n { text-align:right; color:#9aa3b8; font-variant-numeric:tabular-nums }
+</style></head><body>
+<h1>号池中心</h1>
+<div class="sub">共 ${lines.length} 条线 · 注册机 ${registrars} 条 · 本地直连，不需要 Open WebUI</div>
+${renderHub(lines)}
+</body></html>`;
+}
+
+/** 把线按 kind 分组渲染成一张表（本地 / 页面用，不依赖 Open WebUI）。 */
+function renderHub(lines = []) {
+  const ORDER = [
+    ["registrar", "注册机"],
+    ["openai-relay", "反代线"],
+    ["gpu-pool", "GPU / 代理池"],
+    ["session-pool", "会话池"],
+    ["router", "路由线"],
+  ];
+  const escape = (value) => String(value ?? "").replace(/[&<>"]/g, (ch) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[ch]);
+  const rows = ORDER.map(([kind, label]) => {
+    const group = lines.filter((line) => (line.kind || "openai-relay") === kind);
+    if (!group.length) return "";
+    const items = group
+      .map((line) => {
+        const total = line.stats?.total ?? line.stats?.accounts ?? 0;
+        const keys = line.stats?.keys ?? line.stats?.withKey ?? 0;
+        return `<tr><td><code>${escape(line.id)}</code></td><td>${escape(line.name)}</td><td class="n">${total}</td><td class="n">${keys}</td></tr>`;
+      })
+      .join("");
+    return `<section><h2>${label} <span class="count">${group.length}</span></h2><table><tbody>${items}</tbody></table></section>`;
+  }).join("");
+  return `<div class="hub">${rows || '<p class="muted">还没有登记的线。</p>'}</div>`;
 }

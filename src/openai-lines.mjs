@@ -19,6 +19,8 @@ const repoRoot = resolve(here, "..");
 
 const COOLDOWN_AUTH_MS = 10 * 60 * 1000;
 const COOLDOWN_RATE_MS = 60 * 1000;
+const ANONYMOUS_ID = "__anonymous__";
+
 const RETRYABLE = new Set([401, 403, 408, 425, 429, 500, 502, 503, 504]);
 const MAX_LINES = 200;
 
@@ -39,6 +41,14 @@ export function defineLine(desc) {
   line.pyModule = line.pyModule ?? `${String(line.id).replace(/-/g, "_")}_reg`;
   line.toolDir = line.toolDir ?? `tools/${line.id}-reg`;
   line.relayPrefix = `/${line.id}/v1/`;
+
+  // 离线全链路仿真：把所有线的上游指到一个本地 mock。
+  // 只在测试/演练时设置 DEEPAI_RELAY_MOCK，正常跑不会生效。
+  // 路径约定：<mock>/<line>/v1/*
+  if (process.env.DEEPAI_RELAY_MOCK) {
+    line.apiBase = `${String(process.env.DEEPAI_RELAY_MOCK).replace(/\/+$/, "")}/${line.id}/v1`;
+  }
+
   return Object.freeze(line);
 }
 
@@ -732,13 +742,20 @@ export class LineRelay {
 
   acquire({ exclude = [] } = {}) {
     const account = this.pool.pick({ exclude });
-    if (!account) {
-      const error = new Error(`号池里没有可用账号（${this.line.id}）：先注册一批，或清掉冷却。`);
-      error.status = 503;
-      error.code = "no_account";
-      throw error;
+    if (account) return account;
+
+    // 匿名线（kilo / pollinations）：免费模型本来就不需要账号，
+    // 池子空是正常状态，不该报 no_account。
+    // 这里给一个虚拟账号占位：没有 apiKey，forward 时就不带 Authorization，
+    // 正好是上游要的匿名请求形态。
+    if (this.line.anonymous === true && !exclude.includes(ANONYMOUS_ID)) {
+      return { id: ANONYMOUS_ID, email: "anonymous", apiKey: null, anonymous: true };
     }
-    return account;
+
+    const error = new Error(`号池里没有可用账号（${this.line.id}）：先注册一批，或清掉冷却。`);
+    error.status = 503;
+    error.code = "no_account";
+    throw error;
   }
 
   /**
@@ -748,9 +765,22 @@ export class LineRelay {
    */
   async forward(req, path, { body = null, headers = {}, exclude = [], signal = null } = {}) {
     let lastError = null;
+    let lastAccountId = null;
     const attemptPath = this.line.freeSuffix ? path : path;
     for (let attempt = 0; attempt < 3; attempt++) {
-      const account = this.acquire({ exclude });
+      let account;
+      try {
+        account = this.acquire({ exclude });
+      } catch (error) {
+        // 池子里没有下一个账号了。这时候 lastError 才是真正的原因
+        // （比如上游 401），不能拿 "没有可用账号" 把它盖掉。
+        if (lastError) {
+          lastError.accountId = lastAccountId;
+          throw lastError;
+        }
+        throw error;
+      }
+      lastAccountId = account.id;
       exclude.push(account.id);
       const controller = new AbortController();
       const timer = setTimeout(() => controller.abort(), this.timeoutMs);
@@ -797,6 +827,7 @@ export class LineRelay {
     const error = new Error(`所有 ${this.line.id} Key 都失败了（${lastError?.message ?? "unknown"}）`);
     error.status = lastError?.status && lastError.status < 500 ? lastError.status : 503;
     error.code = "all_keys_failed";
+    error.accountId = lastAccountId;
     throw error;
   }
 }
