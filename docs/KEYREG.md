@@ -52,6 +52,17 @@ Target(
 
 流程代码完全共用——加一家新服务 = 加一条登记，不改流程。
 
+## 二点五、先验网关，再谈注册
+
+第三方榜单/文档给的 `api_base_url` 不可信，先用解析器确认：
+
+```bash
+python -m keyreg gateway --base https://api.inferway.ai/v1
+python -m keyreg gateways --file tools/keyreg/examples/uncensoredapi-providers.json
+```
+
+判定：`/models` 回 200/401 才算对（404 路径错、连不上域名错、403 被 WAF）。
+
 ## 三、用法
 
 ```bash

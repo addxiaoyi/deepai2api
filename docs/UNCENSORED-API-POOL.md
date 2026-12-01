@@ -24,6 +24,45 @@
 
 **结论：`Inferway` 是唯一"高额度 + 有自助注册入口"的目标。**
 
+## 一点五、"找正确网关"：把判定写成代码
+
+榜单里的 `api_base_url` 经常是错的（域名写错 / 少 `/v1` / 过期）。所以做了个解析器
+`tools/keyreg/keyreg/gateway.py`，规则一句话：
+
+> **`GET {base}/models` 回 200 或 401 → 网关正确**；404 → 主机对路径错；连不上 → 域名错；403 → 被 WAF 拦（不算找到）。
+
+候选生成顺序（先可信、后猜测）：声明值 → 补/去 `/v1` → 去 `api.` 前缀 → 由 docs 域名推 `api.<host>`。
+
+```bash
+# 单个
+python -m keyreg gateway --base https://api.inferway.ai/v1
+
+# 批量（读示例文件，17 家一次跑完）
+python -m keyreg gateways --file tools/keyreg/examples/uncensoredapi-providers.json --timeout 10
+```
+
+### 实测结果（2026-11-29）
+
+| 判定 | 数量 | 服务 |
+| --- | --- | --- |
+| ✅ **200 公开可用** | 5 | Inferway(18 模型) / OpenUncensored(58) / NanoGPT(600) / OrcaRouter(215) / Featherless(50) |
+| 🔑 **401 存在但需 key** | 10 | One AI API Key / Outrun / Unlid / Albastar / AnonRouter / Heabsy / Abliteration / Arnict / UncensuredAI / Lyber |
+| ⛔ **403 被 WAF** | 1 | Refuseless（`/v1`、裸域、`/api/v1` 全 403） |
+| ⚠️ **Python 连不上** | 1 | Venice（见下） |
+
+**关键结论：榜单声明的 17 个 base 全部正确**——没有一个是"域名写错"。之前把它当"要找网关"的问题，
+实测下来真正的差异是**鉴权层级**（200 vs 401），不是地址错。
+
+### Venice 的那个例外
+
+```
+Node fetch  → 200，145 模型，1.3s
+Python httpx → ConnectTimeout（IPv4 同址 210.209.84.142，加浏览器头/http2 都超时）
+```
+
+同一 IP、同一路径，Node 通、Python 不通 → 是 **TLS 指纹差异**，不是网关问题。
+解析器如实报 `status=0`，不会假装它可用。要用 Venice 就换上浏览器腿（`revscan-browser/scan.py`）。
+
 ## 二、Inferway 注册机（已接进 `keyreg`）
 
 ### 实测链路

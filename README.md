@@ -1239,7 +1239,17 @@ docs/PENDING-CONFIG.md 待配置项清单（npm run pending:write 生成：缺�
 docs/DEEPAI-GOOGLE.md  DeepAI 只认 Google/Apple 登录：Camoufox + desktop_auth(PKCE) 的完整路线
 docs/APPLE-POOL.md     Apple ID（icloud）走同一套 desktop_auth：本地 TOTP 过 2FA + import 保底
 docs/ICLOUD-SIGNUP.md  iCloud 注册协议：实测端点、capability 门槛、短信通道（5sim / sms-activate）
+docs/ONEAI-POOL.md      One AI API Key：注册机 + KeyUi 建 Key + /oneai/v1/ 号池
 docs/UNCENSORED-API-POOL.md  uncensoredapi 榜单落地：17 家 provider 实测 + Inferway 注册机
+docs/MANUAL-ASSIST.md      5 个必须人工的步骤怎么简化
+docs/AUTOMATION.md        自动化盘点：已自动/半自动/手动 + autopilot
+docs/MAIL-MATRIX.md        每条线能用什么邮箱（自有域/Gmail/iCloud）+ 占位服务
+docs/SIMULATION.md        全链路演练：74 项检查，注册→入池→出Key→反代→回收
+docs/AUDIT-2026-12.md     体检报告：修了什么 / 还缺什么（P0-P5）
+docs/LINE-DOCS.md        每条线的名字/使用方法/注意事项/联动（21 条全覆盖）
+docs/WEBUI-TABS-MAP.md   设置页拆分总表：31 个页签各放什么
+docs/WEBUI-POOL-TABS.md  WebUI 设置页滚动 & 号池四页签：根因与验证脚本
+docs/PROTOREG.md       通用协议注册机（spec DSL）+ 号池导出 new-api / sub2api
 docs/KEYREG.md          没有账号怎么研究注册机：浏览器+会话态建 Key（5 家登记表）
 docs/FREE-LINES-SURVEY-2026-11.md 2026-11 实测：匿名免费额度矩阵 / OpenRouter 免费模型 / 应用逆向候选
 docs/STATUS.md         全量清单：20 条线 / 29 个 worker / 23 项待配置的开发状态
