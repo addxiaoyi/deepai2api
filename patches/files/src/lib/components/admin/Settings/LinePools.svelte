@@ -1,7 +1,7 @@
 <script lang="ts">
 	import { onDestroy, onMount } from 'svelte';
 	import { toast } from 'svelte-sonner';
-	import { token } from '$lib/stores';
+	const token = () => localStorage.token ?? '';
 	import {
 		getLinesOverview,
 		getLineStatus,
@@ -35,6 +35,16 @@
 	let importEmail = '';
 	let importKey = '';
 	let revealed = '';
+
+	// 按 kind 分组：注册机 / 反代线 / GPU 池 / 会话池 / 路由线
+	const KIND_ORDER = ['registrar', 'openai-relay', 'gpu-pool', 'session-pool', 'router'];
+	const KIND_LABEL: Record<string, string> = {
+		registrar: '注册机',
+		'openai-relay': '反代线',
+		'gpu-pool': 'GPU 池',
+		'session-pool': '会话池',
+		router: '路由线'
+	};
 
 	const kindLabel = (kind: string) => {
 		switch (kind) {
@@ -248,10 +258,30 @@
 		if (timer) clearInterval(timer);
 	});
 
+	// `kind` 让侧边栏可以直接打开"某个种类"（如 #/pools/registrar）
+	export let kind = '';
+
+	$: kindOf = (row: any) => String(row?.kind || 'openai-relay');
+	$: activeKind = kind || '';
+	$: visibleLines = activeKind ? lines.filter((row) => kindOf(row) === activeKind) : lines;
+	$: groups = KIND_ORDER.map((id) => ({
+		id,
+		label: KIND_LABEL[id] || id,
+		rows: visibleLines.filter((row) => kindOf(row) === id)
+	})).filter((group) => group.rows.length);
 	$: active = lines.find((l) => l.id === current) ?? null;
+	const registrarLabel = (type: string) =>
+		({
+			protocol: '协议注册',
+			browser: '浏览器注册',
+			none: '无需注册',
+			external: '手工导入',
+			unknown: '未登记'
+		})[type] ?? type ?? '未登记';
+
 </script>
 
-<div class="mt-4 grid gap-4 md:grid-cols-[220px_1fr]">
+<div class="mt-4 grid min-h-0 gap-4 md:grid-cols-[220px_1fr]">
 	<!-- 左栏：每条线一个入口（等于"号池侧边栏"） -->
 	<div class="rounded-lg border border-gray-200 p-2 dark:border-gray-800">
 		<div class="mb-2 flex items-center justify-between px-1">
@@ -261,36 +291,50 @@
 		{#if loading}
 			<div class="px-1 py-2 text-xs text-gray-500">读取中…</div>
 		{:else}
-			<ul class="space-y-1">
-				{#each lines as row (row.id)}
-					<li>
-						<button
-							class="flex w-full items-center justify-between gap-2 rounded px-2 py-1.5 text-left text-xs hover:bg-gray-100 dark:hover:bg-gray-800 {row.id ===
-							current
-								? 'bg-gray-100 font-medium dark:bg-gray-800'
-								: ''}"
-							on:click={() => select(row.id)}
-							disabled={busy === 'switch'}
-						>
-							<span class="truncate">{row.name}</span>
-							<span class="flex items-center gap-1">
-								<span class="text-[10px] text-gray-500">{row.stats?.total ?? 0}</span>
-								<span class={lineBadge(row)}>{row.running ? '跑' : row.stats?.keys ?? 0}</span>
-							</span>
-						</button>
-					</li>
+			<!-- 分组渲染：每条线归属一个 kind，不再平铺成一坨 -->
+			<div class="max-h-[60vh] space-y-2 overflow-y-auto pr-1" data-testid="pool-group-rail">
+				{#each groups as group (group.id)}
+					<div data-group={group.id}>
+						<div class="mb-1 flex items-center justify-between px-1 text-[10px] uppercase tracking-wide text-gray-400">
+							<span>{group.label}</span>
+							<span>{group.rows.length}</span>
+						</div>
+						<ul class="space-y-1">
+							{#each group.rows as row (row.id)}
+								<li>
+									<button
+										class="flex w-full items-center justify-between gap-2 rounded px-2 py-1.5 text-left text-xs hover:bg-gray-100 dark:hover:bg-gray-800 {row.id ===
+										current
+											? 'bg-gray-100 font-medium dark:bg-gray-800'
+											: ''}"
+										on:click={() => select(row.id)}
+										disabled={busy === 'switch'}
+									>
+										<span class="truncate">{row.displayName || row.name}</span>
+										<span class="flex items-center gap-1">
+											<span class="text-[10px] text-gray-500">{row.stats?.total ?? 0}</span>
+											<span class={lineBadge(row)}>{row.running ? '跑' : row.stats?.keys ?? 0}</span>
+										</span>
+									</button>
+								</li>
+							{/each}
+						</ul>
+					</div>
 				{/each}
-			</ul>
+				{#if !groups.length}
+					<div class="px-1 py-2 text-xs text-gray-500">这个分类下还没有线。</div>
+				{/if}
+			</div>
 		{/if}
 	</div>
 
 	<!-- 右栏：选中这条线的独立页面 -->
-	<div class="min-w-0 rounded-lg border border-gray-200 p-4 dark:border-gray-800">
+	<div class="min-h-0 min-w-0 rounded-lg border border-gray-200 p-4 dark:border-gray-800">
 		{#if !active}
 			<div class="text-sm text-gray-500">选一条线查看号池。</div>
 		{:else}
 			<div class="mb-3 flex flex-wrap items-center gap-2">
-				<div class="text-sm font-medium">{active.name}</div>
+				<div class="text-sm font-medium">{active.displayName || active.name}</div>
 				<span class="rounded bg-gray-100 px-1.5 py-0.5 text-[10px] text-gray-600 dark:bg-gray-800 dark:text-gray-300">
 					{kindLabel(active.kind)}
 				</span>
@@ -303,6 +347,97 @@
 				{#if active.anonymous}<span class="text-[11px] text-gray-500">匿名线（不需要 Key）</span>{/if}
 				{#if active.freeSuffix}<span class="text-[11px] text-gray-500">免费后缀 {active.freeSuffix}</span>{/if}
 			</div>
+
+			<!-- 使用说明：名字 / 怎么用 / 注意什么 / 注册机在哪 -->
+			{#if active.tagline || active.usage?.length || active.notes?.length}
+				<div
+					class="mb-3 rounded-lg border border-gray-200 bg-gray-50/60 p-3 text-xs dark:border-gray-800 dark:bg-gray-900/40"
+				>
+					<div class="mb-2 flex flex-wrap items-center gap-2">
+						<span class="font-medium">使用说明</span>
+						<span class={badge(active.registrar?.type !== 'none', registrarLabel(active.registrar?.type))}>
+							{registrarLabel(active.registrar?.type)}
+						</span>
+						{#if active.registrar?.label}
+							<span class="text-gray-500">{active.registrar.label}</span>
+						{/if}
+					</div>
+
+					{#if active.tagline}
+						<div class="mb-2 text-gray-600 dark:text-gray-300">{active.tagline}</div>
+					{/if}
+
+					<!-- 注册前置：缺什么直接说，不用点一次失败才知道 -->
+					{#if active.readiness}
+						<div
+							class="mb-2 rounded border px-2 py-1.5 text-[11px] {active.readiness.ready
+								? 'border-emerald-200 bg-emerald-50 text-emerald-700 dark:border-emerald-900 dark:bg-emerald-950/40 dark:text-emerald-300'
+								: 'border-amber-200 bg-amber-50 text-amber-800 dark:border-amber-900 dark:bg-amber-950/40 dark:text-amber-300'}"
+						>
+							{#if active.readiness.ready}
+								注册前置就绪
+							{:else}
+								<div class="font-medium">注册前置未就绪</div>
+								<ul class="ml-3 mt-0.5 list-disc">
+									{#each active.readiness.blockers as blocker}
+										<li>{blocker}</li>
+									{/each}
+								</ul>
+							{/if}
+						</div>
+					{/if}
+
+
+					{#if active.usage?.length}
+						<details open class="mb-1">
+							<summary class="cursor-pointer text-gray-700 dark:text-gray-200">
+								使用方法（{active.usage.length} 步）
+							</summary>
+							<ol class="ml-4 mt-1 list-decimal space-y-0.5 text-gray-600 dark:text-gray-300">
+								{#each active.usage as step}
+									<li>{step}</li>
+								{/each}
+							</ol>
+						</details>
+					{/if}
+
+					{#if active.notes?.length}
+						<details class="mb-1">
+							<summary class="cursor-pointer text-amber-700 dark:text-amber-400">
+								注意事项（{active.notes.length} 条）
+							</summary>
+							<ul class="ml-4 mt-1 list-disc space-y-0.5 text-gray-600 dark:text-gray-300">
+								{#each active.notes as note}
+									<li>{note}</li>
+								{/each}
+							</ul>
+						</details>
+					{/if}
+
+					{#if active.registrar?.command}
+						<div class="mt-2 flex items-start gap-2">
+							<span class="shrink-0 text-gray-500">注册命令</span>
+							<code
+								class="min-w-0 flex-1 break-all rounded bg-gray-100 px-1.5 py-0.5 font-mono text-[11px] dark:bg-gray-800"
+							>
+								{active.registrar.command}
+							</code>
+						</div>
+					{/if}
+
+					<div class="mt-2 flex flex-wrap gap-3 text-[11px]">
+						{#if active.docs}
+							<a class="text-blue-600 hover:underline" href={`/${active.docs}`} target="_blank">详细文档</a>
+						{/if}
+						<a class="text-blue-600 hover:underline" href={`#/pools/${active.id}`}>号池单独页</a>
+						{#if active.registrar?.type === 'none'}
+							<span class="text-gray-500">这条线不需要注册机</span>
+						{:else}
+							<a class="text-blue-600 hover:underline" href="#/pools/registrar">去注册机分类</a>
+						{/if}
+					</div>
+				</div>
+			{/if}
 
 			{#if active.kind && active.kind !== 'openai-relay'}
 				<div class="mb-3 rounded border border-dashed border-gray-300 p-3 text-xs text-gray-600 dark:border-gray-700 dark:text-gray-300">
@@ -395,7 +530,8 @@
 								<th class="py-1 pr-3">邮箱</th>
 								<th class="py-1 pr-3">Key</th>
 								<th class="py-1 pr-3">已验证</th>
-								<th class="py-1 pr-3">网关 Key</th>
+								<th class="py-1 pr-3">来源注册机</th>
+					<th class="py-1 pr-3">网关 Key</th>
 								<th class="py-1"></th>
 							</tr>
 						</thead>
@@ -405,6 +541,7 @@
 									<td class="py-1 pr-3">{row.email}</td>
 									<td class="py-1 pr-3 font-mono">{row.apiKeyPreview || '—'}</td>
 									<td class="py-1 pr-3">{row.emailVerified ? '是' : '否'}</td>
+									<td class="py-1 pr-3 text-xs text-gray-500">{active.registrar?.label ?? '—'}</td>
 									<td class="py-1 pr-3 font-mono">{row.gatewayKey?.prefix ?? '—'}</td>
 									<td class="py-1 text-right">
 										<button

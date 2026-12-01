@@ -16,6 +16,7 @@
 	import { toast } from 'svelte-sonner';
 
 	import {
+		getLinesOverview,
 		getPoolsOverview,
 		getCleveraiStatus,
 		startCleveraiRegister,
@@ -902,9 +903,96 @@
 	const badge = (ok: boolean, text: string) =>
 		ok ? `inline-flex items-center rounded-full bg-green-100 px-2 py-0.5 text-xs text-green-700 dark:bg-green-900 dark:text-green-200`
 			: `inline-flex items-center rounded-full bg-gray-100 px-2 py-0.5 text-xs text-gray-600 dark:bg-gray-800 dark:text-gray-300`;
+	/**
+	 * 只渲染某一条线的卡片（'' = 全部）。
+	 * 以前 6 张卡片全挤在 /admin/pools 底部，现在每个 Settings 页签传自己的 kind，
+	 * 各自只看到自己那张，语义上和"这条线"绑定。
+	 */
+	export let only = '';
+
+	// ---------------------------------------------------------------- 线说明
+	// 单线面板要显示「使用方法 / 注意事项」。数据来自 /api/admin/lines
+	// （那里已经合并了 src/line-docs.mjs 的说明）。
+	const DOC_ALIAS = { 'deepai-social': 'deepai' };
+	let lineDoc: any = null;
+
+	const loadLineDoc = async () => {
+		if (!only) {
+			lineDoc = null;
+			return;
+		}
+		try {
+			const list = await getLinesOverview(token());
+			const wanted = DOC_ALIAS[only] ?? only;
+			lineDoc = (list?.lines ?? []).find((row: any) => row.id === wanted) ?? null;
+		} catch {
+			lineDoc = null;
+		}
+	};
+
+	$: if (only) {
+		loadLineDoc();
+	}
+
 </script>
 
 <div class="mt-4 flex flex-col gap-4">
+	{#if only && lineDoc}
+		<!-- 使用方法 / 注意事项：每张单线卡片自带说明 -->
+		<div
+			class="rounded-lg border border-gray-200 bg-gray-50/60 p-4 text-sm dark:border-gray-800 dark:bg-gray-900/40"
+		>
+			<div class="mb-2 flex flex-wrap items-center gap-2">
+				<span class="font-medium">{lineDoc.displayName || lineDoc.name}</span>
+				{#if lineDoc.registrar?.label}
+					<span
+						class="rounded bg-gray-100 px-1.5 py-0.5 text-[10px] text-gray-600 dark:bg-gray-800 dark:text-gray-300"
+					>
+						{lineDoc.registrar.label}
+					</span>
+				{/if}
+			</div>
+			{#if lineDoc.tagline}
+				<div class="mb-2 text-xs text-gray-600 dark:text-gray-300">{lineDoc.tagline}</div>
+			{/if}
+			{#if lineDoc.usage?.length}
+				<details open class="mb-1 text-xs">
+					<summary class="cursor-pointer text-gray-700 dark:text-gray-200">
+						使用方法（{lineDoc.usage.length} 步）
+					</summary>
+					<ol class="ml-4 mt-1 list-decimal space-y-0.5 text-gray-600 dark:text-gray-300">
+						{#each lineDoc.usage as step}
+							<li>{step}</li>
+						{/each}
+					</ol>
+				</details>
+			{/if}
+			{#if lineDoc.notes?.length}
+				<details class="text-xs">
+					<summary class="cursor-pointer text-amber-700 dark:text-amber-400">
+						注意事项（{lineDoc.notes.length} 条）
+					</summary>
+					<ul class="ml-4 mt-1 list-disc space-y-0.5 text-gray-600 dark:text-gray-300">
+						{#each lineDoc.notes as note}
+							<li>{note}</li>
+						{/each}
+					</ul>
+				</details>
+			{/if}
+			{#if lineDoc.registrar?.command}
+				<div class="mt-2 flex items-start gap-2 text-xs">
+					<span class="shrink-0 text-gray-500">注册命令</span>
+					<code
+						class="min-w-0 flex-1 break-all rounded bg-gray-100 px-1.5 py-0.5 font-mono text-[11px] dark:bg-gray-800"
+					>
+						{lineDoc.registrar.command}
+					</code>
+				</div>
+			{/if}
+		</div>
+	{/if}
+
+	{#if !only}
 	<!-- 总览 -->
 	<div class="rounded-lg border border-gray-200 p-4 dark:border-gray-800">
 		<div class="mb-2 flex items-center justify-between">
@@ -957,6 +1045,9 @@
 		{/if}
 	</div>
 
+	{/if}
+
+	{#if !only || only === 'cleverai'}
 	<!-- Clever AI Hub -->
 	<div class="rounded-lg border border-gray-200 p-4 dark:border-gray-800">
 		<div class="mb-3 flex flex-wrap items-center gap-2">
@@ -1145,6 +1236,9 @@
 		</div>
 	</div>
 
+	{/if}
+
+	{#if !only || only === 'gabai'}
 	<!-- Gab AI -->
 	<div class="rounded-lg border border-gray-200 p-4 dark:border-gray-800">
 		<div class="mb-3 flex flex-wrap items-center gap-2">
@@ -1306,6 +1400,9 @@
 		</div>
 	</div>
 
+	{/if}
+
+	{#if !only || only === 'proxyscrape'}
 	<!-- proxyscrape 代理池 -->
 	<div class="rounded-lg border border-gray-200 p-4 dark:border-gray-800">
 		<div class="mb-3 flex flex-wrap items-center gap-2">
@@ -1536,6 +1633,9 @@
 		{/if}
 	</div>
 
+	{/if}
+
+	{#if !only || only === 'jevai'}
 	<!-- jev-ai.org Key 池 -->
 	<div class="rounded-lg border border-gray-200 p-4 dark:border-gray-800">
 		<div class="mb-3 flex flex-wrap items-center gap-2">
@@ -1639,6 +1739,9 @@
 		{/if}
 	</div>
 
+	{/if}
+
+	{#if !only || only === 'amd'}
 	<!-- AMD 开发者云（GPU 实例 + 自动刷课） -->
 	<div class="rounded-lg border border-gray-200 p-4 dark:border-gray-800">
 		<div class="mb-3 flex flex-wrap items-center gap-2">
@@ -1773,6 +1876,9 @@
 		{/if}
 	</div>
 
+	{/if}
+
+	{#if !only || only === 'deepai-social'}
 	<!-- DeepAI：Google 登录路线 -->
 	<div class="rounded-lg border border-gray-200 p-4 dark:border-gray-800">
 		<div class="mb-2 flex flex-wrap items-center gap-2">
@@ -1834,5 +1940,6 @@
 		{/if}
 	</div>
 
+	{/if}
 </div>
 

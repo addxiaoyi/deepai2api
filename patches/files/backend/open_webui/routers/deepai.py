@@ -1465,3 +1465,95 @@ async def deepai_social_start(form_data: DeepaiSocialForm, user=Depends(get_admi
 @router.post("/register/social/stop")
 async def deepai_social_stop(user=Depends(get_admin_user)):
     return await gw("/api/admin/register/stop", method="POST", timeout=30)
+
+
+# ---------------------------------------------------------------------------
+# 注册前置 / 邮箱配置
+#
+# 这两组是"能不能开始注册"的前置条件。以前只能改 data/mailhub.json，
+# 或者点一次注册失败看日志；现在面板上有状态和表单。
+# ---------------------------------------------------------------------------
+
+
+class MailhubConfigForm(BaseModel):
+    provider: str = ""
+    host: str = ""
+    user: str = ""
+    password: str = ""
+    domain: str = ""
+    base: str = ""
+    admin_auth: str = ""
+    api_key: str = ""
+    accounts_file: str = ""
+
+
+@router.get("/register/readiness")
+async def register_readiness(user=Depends(get_admin_user)):
+    """每条线离"能注册"还差什么：注册机 / 邮箱 / 验证码。"""
+    return await gw("/api/admin/register/readiness", timeout=30)
+
+
+@router.get("/mailhub/config")
+async def mailhub_config(user=Depends(get_admin_user)):
+    """读邮箱配置。密码只回显"有没有配"，不回显明文。"""
+    return await gw("/api/admin/mailhub/config", timeout=30)
+
+
+@router.post("/mailhub/config")
+async def mailhub_config_save(form_data: MailhubConfigForm, user=Depends(get_admin_user)):
+    body = {
+        "provider": form_data.provider,
+        "host": form_data.host,
+        "user": form_data.user,
+        "password": form_data.password,
+        "domain": form_data.domain,
+        "base": form_data.base,
+        "admin_auth": form_data.admin_auth,
+        "api_key": form_data.api_key,
+        "accounts_file": form_data.accounts_file,
+    }
+    return await gw("/api/admin/mailhub/config", method="POST", json_body=body, timeout=30)
+
+
+@router.post("/mailhub/probe")
+async def mailhub_probe(user=Depends(get_admin_user)):
+    """真去跑一次 mailhub probe（拿地址，不发信）。"""
+    return await gw("/api/admin/mailhub/probe", method="POST", json_body={}, timeout=90)
+
+
+@router.get("/mailhub/policy")
+async def mailhub_policy(user=Depends(get_admin_user)):
+    """21 条线各自能用什么邮箱：自有域 / Gmail / iCloud / Outlook。"""
+    return await gw("/api/admin/mailhub/policy", timeout=30)
+
+
+class SmshubConfigForm(BaseModel):
+    provider: str = ""
+    api_key: str = ""
+    country: str = ""
+    operator: str = ""
+    phone: str = ""
+
+
+@router.get("/smshub/config")
+async def smshub_config(user=Depends(get_admin_user)):
+    """短信通道配置（5sim / sms-activate / smspool / manual）。"""
+    return await gw("/api/admin/smshub/config", timeout=30)
+
+
+@router.post("/smshub/config")
+async def smshub_config_save(form_data: SmshubConfigForm, user=Depends(get_admin_user)):
+    body = {
+        "provider": form_data.provider,
+        "api_key": form_data.api_key,
+        "country": form_data.country,
+        "operator": form_data.operator,
+        "phone": form_data.phone,
+    }
+    return await gw("/api/admin/smshub/config", method="POST", json_body=body, timeout=30)
+
+
+@router.get("/smshub/balance")
+async def smshub_balance(user=Depends(get_admin_user)):
+    """查短信平台余额。"""
+    return await gw("/api/admin/smshub/balance", timeout=40)

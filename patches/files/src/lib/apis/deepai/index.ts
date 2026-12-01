@@ -667,3 +667,37 @@ export const startSocialRegister = async (
 		headless?: boolean;
 	} = { provider: 'google' }
 ) => request(token, '/admin/register/social', { method: 'POST', body: JSON.stringify(options) });
+
+export const getRegisterReadiness = async (token: string = '') =>
+	request(token, '/register/readiness');
+
+export const getMailhubConfig = async (token: string = '') => request(token, '/mailhub/config');
+
+export const saveMailhubConfig = async (
+	token: string = '',
+	form: {
+		provider: string;
+		host?: string;
+		user?: string;
+		password?: string;
+		domain?: string;
+		base?: string;
+		admin_auth?: string;
+		api_key?: string;
+		accounts_file?: string;
+	}
+) => request(token, '/mailhub/config', { method: 'POST', body: JSON.stringify(form) });
+
+export const probeMailhub = async (token: string = '') =>
+	request(token, '/mailhub/probe', { method: 'POST', body: JSON.stringify({}) });
+
+export const getMailPolicy = async (token: string = '') => request(token, '/mailhub/policy');
+
+export const getSmsConfig = async (token: string = '') => request(token, '/smshub/config');
+
+export const saveSmsConfig = async (
+	token: string = '',
+	form: { provider: string; api_key?: string; country?: string; operator?: string; phone?: string }
+) => request(token, '/smshub/config', { method: 'POST', body: JSON.stringify(form) });
+
+export const getSmsBalance = async (token: string = '') => request(token, '/smshub/balance');

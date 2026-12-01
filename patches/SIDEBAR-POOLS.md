@@ -69,6 +69,161 @@
 面板里这些线**不显示**"注册/导出 Key"表单，只显示池子 + 跳转链接（见 `LinePools.svelte`
 的 `kindLabel` 分支）。
 
+## 三点八、按种类分栏 + 滚动修复（2026-11-29）
+
+### 之前的两个问题
+
+**① 滚不动**：`AdminPoolsPage` 根容器是 `flex flex-col` 但没有 `overflow-y-auto`，
+而 Open WebUI 的设置弹层是 `overflow-hidden`。子级不自己滚，内容就被裁掉——
+视觉上就是"页面卡住、滚轮没反应"。
+
+```svelte
+<!-- 错：父级 overflow-hidden，子级也没有滚动 -->
+<div class="flex flex-col gap-4">
+
+<!-- 对：子级自己滚，并且允许收缩 -->
+<div class="flex h-full min-h-0 flex-col gap-4 overflow-y-auto pr-1">
+```
+
+同时 `LinePools` 的栅格要加 `min-h-0`，否则子元素会把父容器撑破（`min-h-0` 是 flex/grid 里的经典坑）。
+
+**② 全挤在 DeepAI 里**：`DeepAI.svelte` 之前把 `<Pools />` 与 `<LinePools />` 都嵌在底部。
+现在 `DeepAI.svelte` 里只剩一句指路卡片，真正的入口是：
+
+```
+/admin/pools                号池中心（全部）
+/admin/pools/registrar      只看注册机
+/admin/pools/openai-relay   只看反代线
+/admin/pools/gpu-pool       只看 GPU 池
+/admin/pools/session-pool   只看会话池
+/admin/pools/<line>         单条线（如 kilo）
+```
+
+### 左栏按种类分组
+
+`LinePools` 现在按 `kind` 渲染分组头（组名 + 数量），组内才是线：
+
+```
+注册机   4
+  AWS 账号注册机
+  Apple ID / iCloud
+  …
+反代线  12
+  Kilo Code
+  Agnes AI
+  …
+GPU 池   1
+  AMD 开发者云
+```
+
+左栏自身是 `max-h-[60vh] overflow-y-auto`，右栏内容长了也不影响左栏位置。
+
+### 侧边栏建议这样接（每种一个入口）
+
+```svelte
+<nav class="flex flex-col gap-1">
+  <a class="rounded-md px-3 py-2 text-sm hover:bg-gray-100 dark:hover:bg-gray-800" href="/admin/pools">号池总览</a>
+  <a class="rounded-md px-3 py-2 text-sm hover:bg-gray-100 dark:hover:bg-gray-800" href="/admin/pools/registrar">注册机</a>
+  <a class="rounded-md px-3 py-2 text-sm hover:bg-gray-100 dark:hover:bg-gray-800" href="/admin/pools/openai-relay">反代线</a>
+  <a class="rounded-md px-3 py-2 text-sm hover:bg-gray-100 dark:hover:bg-gray-800" href="/admin/pools/gpu-pool">GPU 池</a>
+  <a class="rounded-md px-3 py-2 text-sm hover:bg-gray-100 dark:hover:bg-gray-800" href="/admin/pools/session-pool">会话池</a>
+</nav>
+```
+
+没有路由组（`(app)`）的版本，把上面的 `/admin/pools/...` 换成 `#/pools/...` 也能用。
+
+## 三点九、真正跑起来时踩到的三个坑（2026-11-30）
+
+这一节是按"用户点开浏览器却看不到分栏"倒推出来的，**全是可复现的硬故障**。
+
+### 坑 1：补丁从未被复制进 vendor
+
+```
+patches/files 里有 11 个文件，vendor 缺 6 个：
+  Settings/AdminPoolsPage.svelte
+  Settings/LinePools.svelte
+  Settings/Pools.svelte
+  Settings/MoonAI.svelte
+  routes/(app)/admin/pools/+page.svelte
+  routes/(app)/admin/pools/[line]/+page.svelte
+```
+
+所以之前无论怎么改 Svelte 源码，界面都不会变——**根本没进构建**。
+（`[line]` 那个目录名带方括号，PowerShell 会当通配符，必须用 `-LiteralPath` 复制。）
+
+```powershell
+Copy-Item 'patches\files\*' vendor\open-webui -Recurse -Force
+Copy-Item -LiteralPath 'patches\files\src\routes\(app)\admin\pools\[line]\+page.svelte' `
+          -Destination 'vendor\open-webui\src\routes\(app)\admin\pools\[line]\+page.svelte' -Force
+```
+
+### 坑 2：这个 fork 不导出 `token` store
+
+```
+error during build:
+src/lib/components/admin/Settings/LinePools.svelte (4:10):
+"token" is not exported by "src/lib/stores/index.ts"
+```
+
+上游 Open WebUI 有 `token` store，这个分支没有；全仓用 `localStorage.token`
+（见 `DeepAI.svelte` / `Evaluations.svelte`）。所以补丁必须写成：
+
+```svelte
+const token = () => localStorage.token ?? '';
+```
+
+已经有脚本负责这件事，改完补丁跑一次即可：
+
+```bash
+python scripts/fix-token-import.py
+```
+
+### 坑 3：少了 `DEEPAI_GATEWAY_TOKEN`，号池面板是空的
+
+`/api/v1/deepai/lines` 回 **400**「还没配置网关管理口令」，
+前端 `getLinesOverview` 拿到空 → 分组侧边栏有壳没内容（`groupCount: 0`）。
+
+```bash
+export DEEPAI_GATEWAY_URL=http://127.0.0.1:8787
+export DEEPAI_GATEWAY_TOKEN=<网关启动时打印的 token>
+```
+
+补齐后：
+
+```
+/api/v1/deepai/lines -> 200, lines: 22
+```
+
+## 三点九五、一键启动
+
+```powershell
+pwsh -File scripts\start-webui.ps1
+# 或
+pwsh -File scripts\start-webui.ps1 -Port 3001 -GatewayToken mytoken
+```
+
+脚本会把 `WEBUI_SECRET_KEY / DATA_DIR / VECTOR_DB / OPENAI_API_BASE_URL /
+DEEPAI_GATEWAY_URL / DEEPAI_GATEWAY_TOKEN` 一次设好——**这六个少一个就白屏或 400**。
+
+### 实测结果（Playwright 自动化核对，不是肉眼）
+
+```json
+{
+  "url": "http://127.0.0.1:3000/admin/pools#/pools/agnes",
+  "tabs": 1, "rail": 1, "groupCount": 4,
+  "groups": [
+    {"id": "registrar",    "text": "注册机 | 2 | AWS 账号注册机 | Apple ID / iCloud"},
+    {"id": "openai-relay", "text": "反代线 | 17 | Agnes AI | Kilo Code | One AI API Key | Quadcode AI | …"},
+    {"id": "gpu-pool",     "text": "GPU 池 | 2 | ProxyScrape 代理池 | AMD 开发者云"},
+    {"id": "session-pool", "text": "会话池 | 1 | AWS Quick（会话中继）"}
+  ],
+  "tabLabels": ["全部", "注册机", "反代线", "GPU 池", "会话池"]
+}
+```
+
+核对脚本：`tools/revscan-browser/verify_pools_ui.py`
+（先调 `/api/v1/auths/signin` 拿 JWT → 注入 `localStorage.token` → 打开页面点数）。
+
 ## 四、接入 Open WebUI
 
 1. 把 `patches/files/src/**` 覆盖到你的 Open WebUI 源码树（保持相对路径）。
