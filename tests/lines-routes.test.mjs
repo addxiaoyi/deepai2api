@@ -9,7 +9,7 @@ import { loadConfig } from "../src/config.mjs";
 import { Store } from "../src/store.mjs";
 import { createGateway } from "../src/server.mjs";
 
-const IDS = ["agnes", "kilo", "cerebras", "opencode-zen", "requesty", "unorouter", "giteeai", "pollinations"];
+const IDS = ["agnes", "kilo", "oneai", "quadcode", "cerebras", "opencode-zen", "requesty", "unorouter", "giteeai", "pollinations"];
 const KEYS = {
   agnes: "sk-agnes1234567890",
   cerebras: "csk-cerebras1234567890",
@@ -18,6 +18,9 @@ const KEYS = {
   unorouter: "sk-unorouter1234567890",
   pollinations: "",
   giteeai: "gitee-token-0123456789abcdef",
+  kilo: "",
+  oneai: "sk-oneai1234567890",
+  quadcode: "sess-quadcode-1234567890",
 };
 
 async function withServer(run) {
@@ -69,10 +72,25 @@ test("overview endpoint returns every line with its relay prefix", async () => {
     assert.equal(body.ok, true);
     // 反代线：relay 前缀 / apiBase / models 必须齐全
     const relays = body.lines.filter((l) => l.kind === "openai-relay");
-    assert.deepEqual(relays.map((l) => l.id), IDS);
+    // 反代线 = 有 relay 字面量的那批 + 各自路由的协议线（cleverai/gabai/jevai/…）
+    const relayIds = relays.map((l) => l.id);
+    for (const id of IDS) {
+      assert.ok(relayIds.includes(id), `${id} 必须出现在反代线里`);
+    }
+    for (const id of ["cleverai", "gabai", "jevai", "allmodels", "poe", "deepai"]) {
+      assert.ok(relayIds.includes(id), `${id} 必须在侧边栏里独立成页`);
+    }
     for (const line of relays) {
-      assert.equal(line.relayPrefix, `/${line.id}/v1/`);
-      assert.ok(line.apiBase.startsWith("https://"));
+      // deepai 是主网关，反代前缀就是 /v1/（不是 /deepai/v1/）
+      const expectedRelay = line.id === "deepai" ? "/v1/" : `/${line.id}/v1/`;
+      assert.equal(line.relayPrefix, expectedRelay, `${line.id} 的反代前缀不对`);
+      // 云端网关必须 https；应用型（Quadcode 反代进桌面应用的本地口）允许回环 http
+      const localApp = /^http:\/\/(127\.0\.0\.1|localhost|\[::1\]):\d+$/.test(line.apiBase ?? "");
+      const inlineState = line.id === "deepai"; // 这条走 state，不暴露 apiBase
+      assert.ok(
+        inlineState || (line.apiBase ?? "").startsWith("https://") || localApp,
+        `${line.id} 的 apiBase 不合法`,
+      );
       assert.ok(Array.isArray(line.models));
     }
     const poll = relays.find((l) => l.id === "pollinations");
@@ -178,9 +196,9 @@ test("relay requires a gateway key and is wired per line", async () => {
     const res = await fetch(`${base}/agnes/v1/models`, {
       headers: { Authorization: `Bearer ${imported.gatewayKey.plaintext}` },
     });
-    // 上游是假的（这里仍是真实的 agnes 域名），只要不是 401 就说明请求发出去了
-    assert.notEqual(res.status, 401);
-    // 上游不可用时返回错误体（带账号线索），说明确实是这条线发出的
+    // 网关自己的 401（缺 Key）和上游的 401 长得一样，所以不能靠状态码区分。
+    // 用 X-Line-Account 判断：有它说明请求已经过了网关鉴权、真的发到这条线上游了。
+    // （上游可能回 401 —— 这里的 apiKey 本来就是假的）
     assert.ok(res.headers.get("x-line-account"), "错误响应要能定位到具体账号");
   });
 });
@@ -212,5 +230,22 @@ test("lines do not shadow each other or the older surfaces", async () => {
     assert.equal(unknown.status, 404);
     const unknownLine = await fetch(`${base}/api/admin/notaline/status`, { headers: admin });
     assert.equal(unknownLine.status, 404);
+  });
+});
+
+// 侧边栏会为每条线都打 status/pool/keys/connect 四个接口。
+// 少一个就是一个 404，控制台会红一片——所以这条必须全绿。
+test("every declared line answers status/pool/keys/connect", async () => {
+  await withServer(async ({ base }) => {
+    const body = await (await fetch(`${base}/api/admin/lines`, { headers: admin })).json();
+    assert.ok(body.lines.length >= 20, "线列表太短");
+    const bad = [];
+    for (const line of body.lines) {
+      for (const action of ["status", "pool", "keys", "connect"]) {
+        const res = await fetch(`${base}/api/admin/${line.id}/${action}`, { headers: admin });
+        if (res.status !== 200) bad.push(`${line.id}/${action}=${res.status}`);
+      }
+    }
+    assert.deepEqual(bad, [], `这些接口必须 200：${bad.join(", ")}`);
   });
 });

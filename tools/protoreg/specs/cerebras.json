@@ -1,0 +1,33 @@
+{
+  "id": "cerebras",
+  "name": "Cerebras（Better Auth 注册）",
+  "base": "https://cloud.cerebras.ai",
+  "apiBase": "https://api.cerebras.ai/v1",
+  "docs": "docs/CEREBRAS-POOL.md",
+  "note": "标准 Better Auth 建号；建 Key 路径上游未公开，故 mint 是 optional（拿到就入池，拿不到只留账号）",
+  "pool": { "models": ["llama-3.3-70b", "qwen-3-235b-a22b"], "group": "default" },
+  "steps": [
+    {
+      "name": "signup",
+      "method": "POST",
+      "url": "{base}/api/auth/sign-up/email",
+      "json": {
+        "email": "{email}",
+        "password": "{password}",
+        "name": "{email}"
+      },
+      "expect": [200, 201],
+      "save": { "session": "token" }
+    },
+    {
+      "name": "mint_key",
+      "method": "POST",
+      "url": "{base}/api/auth/api-key/create",
+      "headers": { "Authorization": "Bearer {session}" },
+      "json": { "name": "dcg" },
+      "expect": [200, 201],
+      "optional": true,
+      "key": "key"
+    }
+  ]
+}

@@ -1,0 +1,16 @@
+{
+  "id": "sub2api",
+  "name": "sub2api 账号（JSONL，一行一个）",
+  "kind": "jsonl",
+  "note": "sub2api 用账号+access_token 轮换；字段名按其版本可改这里",
+  "template": {
+    "provider": "{site}",
+    "email": "{email}",
+    "password": "{password}",
+    "access_token": "{apiKey}",
+    "api_base": "{apiBase}",
+    "models": "{models}",
+    "group": "{group}",
+    "status": "active"
+  }
+}

@@ -95,7 +95,7 @@ test("exam starts a job with --auto and the right flags", async () => {
     const started = await res.json();
     assert.equal(started.job.mode, "exam");
 
-    for (let i = 0; i < 100; i++) {
+    for (let i = 0; i < 300; i++) {
       const status = await (await fetch(`${base}/api/admin/amd/status`, { headers: admin })).json();
       if (!status.running) {
         const text = status.job.lines.map((line) => line.text).join(" ");

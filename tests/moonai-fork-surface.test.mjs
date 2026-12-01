@@ -122,14 +122,17 @@ test("卡片: Svelte 块配对 + 关键交互都在", () => {
   assert.equal(card.includes("account.accessToken"), false);
 });
 
-test("页面: MoonAI 卡片已挂载（未改 SearchModal 等上游文件）", () => {
+test("页面: MoonAI 卡片挂在独立面板，不再挤进 DeepAI 页", () => {
   const page = read(PAGE);
-  assert.match(page, /import MoonAI from '\$lib\/components\/admin\/Settings\/MoonAI\.svelte'/);
-  assert.match(page, /<MoonAI \/>/);
-  // 挂载点必须在根容器内、加载提示之后
-  const mountIndex = page.indexOf("<MoonAI />");
-  const loadingIndex = page.indexOf("{#if loading}");
-  assert.ok(loadingIndex > 0 && mountIndex > loadingIndex, "<MoonAI /> 应挂在页面末尾");
+  const panel = read("patches/files/src/lib/components/admin/Settings/MoonAIPanel.svelte");
+
+  // MoonAI 已从 DeepAI.svelte 抽成独立面板（Pools → MoonAI 页签）
+  assert.match(panel, /import MoonAI from '\$lib\/components\/admin\/Settings\/MoonAI\.svelte'/);
+  assert.match(panel, /<MoonAI \/>/);
+  assert.equal((page.match(/<MoonAI\s*\/>/g) ?? []).length, 0, "DeepAI 页里不该再有 MoonAI");
+
+  // 独立面板必须有滚动容器（父级是 overflow-hidden，自身不滚就会卡住）
+  assert.match(panel, /overflow-y-auto/, "面板缺滚动容器");
 });
 
 test("fork 文档记录了新文件与新路由", () => {

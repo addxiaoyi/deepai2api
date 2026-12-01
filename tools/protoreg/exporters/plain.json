@@ -1,0 +1,7 @@
+{
+  "id": "plain",
+  "name": "纯 key（一行一个）",
+  "kind": "lines",
+  "note": "给只会吃 key 列表的工具用",
+  "template": "{apiKey}"
+}

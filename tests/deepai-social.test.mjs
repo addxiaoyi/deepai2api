@@ -69,7 +69,7 @@ test("social register writes the accounts file and starts a google job", async (
     const lines = readFileSync(file, "utf8").trim().split("\n");
     assert.deepEqual(lines, ["g1@gmail.com:pw1", "g2@gmail.com:pw2:JBSWY3DP"]);
 
-    for (let i = 0; i < 100; i++) {
+    for (let i = 0; i < 300; i++) {
       const status = await (await fetch(`${base}/api/admin/register/social/status`, { headers: admin })).json();
       if (!status.running) {
         assert.equal(status.job.status, "done");

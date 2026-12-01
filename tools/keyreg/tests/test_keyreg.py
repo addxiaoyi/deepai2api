@@ -323,3 +323,20 @@ def test_detect_failure_disposable_email_beats_consent_text():
 def test_consent_pattern_requires_to_continue():
     assert Z.detect_failure("I agree to the Terms of Service and Privacy Policy Continue") == ("", "")
     assert Z.detect_failure("You must agree to the Terms of Service to continue")[0] == "keyreg_consent_required"
+
+
+def test_oneai_target_uses_console_ui_for_key():
+    spec = Z.target("oneai")
+    assert "console/sign-up" in spec.signup_url
+    assert any("name='email'" in s for s in spec.email_selectors)
+    assert any("name='code'" in s for s in spec.code_selectors), "注册要邮箱验证码"
+    assert any("name='username'" == s.split("=")[-1].strip("'") or "username" in s for s, _ in spec.extra_fields)
+    assert spec.key_ui is not None, "One AI 只能从控制台建 Key"
+    assert "console/keys" in spec.key_ui.page_url
+    assert spec.captcha == "turnstile"
+
+
+def test_all_uncensored_free_targets_registered():
+    ids = set(Z.TARGETS)
+    for expected in ("oneai", "inferway", "unlid", "albastar"):
+        assert expected in ids

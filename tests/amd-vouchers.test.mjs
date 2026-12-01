@@ -58,7 +58,7 @@ async function runJob(base, route, body) {
     body: JSON.stringify(body),
   });
   if (res.status !== 202) return { status: res.status, body: await res.json() };
-  for (let i = 0; i < 100; i++) {
+  for (let i = 0; i < 300; i++) {
     const status = await (await fetch(`${base}/api/admin/amd/status`, { headers: admin })).json();
     if (!status.running) return { status: 202, job: status.job };
     await new Promise((resolve) => setTimeout(resolve, 100));

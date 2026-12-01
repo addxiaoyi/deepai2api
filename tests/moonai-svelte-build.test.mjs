@@ -22,6 +22,10 @@ test("fork 组件能被真实 Svelte 编译器编译", (t) => {
     return;
   }
   assert.equal(result.status, 0, `${result.stdout}\n${result.stderr}`);
-  assert.match(result.stdout, /2\/2 编译通过/);
+  // 断言"全部通过"而不是写死数量——组件会越加越多
+  const summary = result.stdout.match(/(\d+)\/(\d+) 编译通过/);
+  assert.ok(summary, "没找到编译汇总行");
+  assert.equal(summary[1], summary[2], `有组件编译失败：\n${result.stdout}`);
   assert.match(result.stdout, /MoonAI\.svelte/);
+  assert.match(result.stdout, /SettingsModal\.svelte/);
 });

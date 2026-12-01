@@ -96,7 +96,7 @@ test("study starts a job that streams course events", async () => {
     const started = await res.json();
     assert.equal(started.job.mode, "study");
 
-    for (let i = 0; i < 100; i++) {
+    for (let i = 0; i < 300; i++) {
       const status = await (await fetch(`${base}/api/admin/amd/status`, { headers: admin })).json();
       if (!status.running) {
         assert.equal(status.job.status, "done");

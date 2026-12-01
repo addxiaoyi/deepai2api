@@ -1,0 +1,19 @@
+[
+  { "name": "Inferway", "base": "https://api.inferway.ai/v1", "free": true, "quota": "注册后每日 1.5M token" },
+  { "name": "One AI API Key", "base": "https://api.oneaiapikey.com/v1", "docs": "https://oneaiapikey.com/docs/quickstart", "free": true, "quota": "促销期 $0（:free 后缀）" },
+  { "name": "Outrun", "base": "https://api.outrun.to/v1", "docs": "https://outrun.to/docs/api", "free": true, "quota": "$0.10 赠额" },
+  { "name": "Unlid", "base": "https://api.unlid.ai/v1", "free": true, "quota": "$0.10 赠额" },
+  { "name": "Albastar", "base": "https://api.albastov.com/v1", "docs": "https://docs.albastov.com/get-started/quick-start", "free": true, "quota": "每日 300k token" },
+  { "name": "Venice", "base": "https://api.venice.ai/api/v1", "free": false, "quota": "网页版免费 10 次/天" },
+  { "name": "OpenUncensored", "base": "https://api.openuncensored.com/v1", "free": false },
+  { "name": "NanoGPT", "base": "https://api.nano-gpt.com/api/v1", "free": false },
+  { "name": "OrcaRouter", "base": "https://api.orcarouter.ai/v1", "free": false },
+  { "name": "Featherless", "base": "https://api.featherless.ai/v1", "free": false },
+  { "name": "AnonRouter", "base": "https://api.anonrouter.ai/v1", "free": false },
+  { "name": "Heabsy", "base": "https://api.heabsy.com/v1", "free": false },
+  { "name": "Abliteration", "base": "https://api.abliteration.ai/v1", "free": false },
+  { "name": "Arnict", "base": "https://api.arnict.com/v1", "free": false },
+  { "name": "UncensuredAI", "base": "https://uncensuredai.com/v1", "free": false },
+  { "name": "Lyber", "base": "https://api.lyber.ai/v1", "free": false },
+  { "name": "Refuseless", "base": "https://api.refuseless.com/v1", "free": false, "note": "所有路径 403（WAF）" }
+]

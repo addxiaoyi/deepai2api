@@ -1,0 +1,16 @@
+{
+  "id": "new-api",
+  "name": "New API 渠道（JSON，可直接粘进 /api/channel/）",
+  "kind": "json-object",
+  "note": "type=1 表示 OpenAI 兼容渠道；字段名随 new-api 版本可能变，改了这里即可",
+  "template": {
+    "type": 1,
+    "name": "{label}",
+    "base_url": "{apiBase}",
+    "key": "{apiKey}",
+    "models": "{models}",
+    "group": "default",
+    "priority": 0,
+    "weight": 1
+  }
+}

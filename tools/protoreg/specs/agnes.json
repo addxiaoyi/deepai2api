@@ -1,0 +1,46 @@
+{
+  "id": "agnes",
+  "name": "Agnes AI（邮箱验证码即注册）",
+  "base": "https://platform-backend.agnes-ai.com",
+  "apiBase": "https://api.agnes-ai.cn/v1",
+  "docs": "docs/AGNES-POOL.md",
+  "note": "发码 → 注册 → 换 key，全程 HTTP；发码带腾讯云验证码（captcha 段）",
+  "pool": { "models": ["agnes-3.0-flash", "agnes-2.5-flash"], "group": "default" },
+  "steps": [
+    {
+      "name": "send_code",
+      "method": "GET",
+      "url": "{base}/api/verification",
+      "query": {
+        "email": "{email}",
+        "purpose": "register",
+        "ticket": "{captcha_ticket}",
+        "randstr": "{captcha_randstr}"
+      },
+      "expect": [200],
+      "optional": true
+    },
+    {
+      "name": "signup",
+      "method": "POST",
+      "url": "{base}/api/user/register",
+      "json": {
+        "email": "{email}",
+        "password": "{password}",
+        "password_confirm": "{password}",
+        "code": "{code}"
+      },
+      "expect": [200, 201],
+      "save": { "session": "data.token" }
+    },
+    {
+      "name": "mint_key",
+      "method": "POST",
+      "url": "{base}/api/token",
+      "headers": { "Authorization": "Bearer {session}" },
+      "json": { "name": "dcg", "api_key_profile": "default" },
+      "expect": [200, 201],
+      "key": "data.key"
+    }
+  ]
+}

@@ -15,6 +15,7 @@ import secrets
 import string
 import sys
 
+from . import gateway as G
 from . import targets as Z
 
 
@@ -55,6 +56,39 @@ def cmd_capability(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_gateway(args: argparse.Namespace) -> int:
+    """给一个声明地址，找出真正能用的 API base。"""
+    res = G.resolve(args.base, docs=args.docs or "", timeout=float(args.timeout))
+    print(json.dumps(res.as_dict(), ensure_ascii=False, indent=2))
+    return 0 if res.ok else 1
+
+
+def cmd_gateways(args: argparse.Namespace) -> int:
+    """批量：从 JSON 读 [{name, base, docs}] 或内置榜单，逐个解析。"""
+    items: list[dict] = []
+    if args.file:
+        from pathlib import Path as _Path
+
+        path = _Path(args.file)
+        if not path.exists():
+            print(json.dumps({"ok": False, "error": f"文件不存在：{path}"}, ensure_ascii=False))
+            return 2
+        raw = json.loads(path.read_text(encoding="utf-8"))
+        items = raw if isinstance(raw, list) else raw.get("providers", [])
+    else:
+        print(json.dumps({"ok": False, "error": "需要 --file <providers.json>"}, ensure_ascii=False))
+        return 2
+
+    rows = G.resolve_many(items, timeout=float(args.timeout))
+    if args.json:
+        print(json.dumps(rows, ensure_ascii=False, indent=2))
+    else:
+        for row in rows:
+            flag = "✅" if row["status"] == 200 else "🔑" if row["status"] in (401, 403) else "✗"
+            print(f"{flag} {str(row['name']).ljust(18)} {str(row['base']).ljust(46)} status={row['status']} models={row['models']}")
+    return 0 if all(row["ok"] for row in rows) else 1
+
+
 def cmd_signup(args: argparse.Namespace) -> int:
     hub = _mailhub()
     config = {}
@@ -92,6 +126,7 @@ def cmd_signup(args: argparse.Namespace) -> int:
             email=email,
             password=args.password or _password(),
             code_provider=code_provider,
+            promo_code=args.promo or "",
             headless=not args.headful,
             timeout=float(args.timeout),
             log=(lambda m: print(f"  {m}", flush=True)) if not args.json else None,
@@ -121,6 +156,18 @@ def build_parser() -> argparse.ArgumentParser:
     p2.add_argument("target")
     p2.set_defaults(func=cmd_capability)
 
+    pg = sub.add_parser("gateway", help="解析单个声明网关，找真正可用的 base")
+    pg.add_argument("--base", required=True)
+    pg.add_argument("--docs", default="")
+    pg.add_argument("--timeout", type=float, default=9.0)
+    pg.set_defaults(func=cmd_gateway)
+
+    pgs = sub.add_parser("gateways", help="批量解析（读 providers.json）")
+    pgs.add_argument("--file", default="")
+    pgs.add_argument("--timeout", type=float, default=9.0)
+    pgs.add_argument("--json", action="store_true")
+    pgs.set_defaults(func=cmd_gateways)
+
     p3 = sub.add_parser("signup", help="跑一遍注册 + 建 Key")
     p3.add_argument("--target", required=True)
     p3.add_argument("--email", default="")
@@ -130,6 +177,7 @@ def build_parser() -> argparse.ArgumentParser:
     p3.add_argument("--code-kind", dest="code_kind", default="generic")
     p3.add_argument("--code-timeout", dest="code_timeout", type=float, default=300.0)
     p3.add_argument("--otp", default="", help="手工验证码（调试）")
+    p3.add_argument("--promo", default="", help="注册时附带的促销码（如 Quadcode 的赠额码）")
     p3.add_argument("--headful", action="store_true")
     p3.add_argument("--timeout", type=float, default=300.0)
     p3.add_argument("--json", action="store_true")

@@ -58,6 +58,21 @@ class KeyRequest:
 
 
 @dataclass(slots=True)
+class KeyUi:
+    """UI 驱动的建 Key：有些站点不暴露"建 Key 接口"，只能点按钮再读结果。
+
+    流程：打开 `page_url` → 点 `create_texts` 里的按钮 → 从 `key_selector` 或
+    页面文本按 `key_pattern` 抠出 Key。
+    """
+
+    page_url: str
+    create_texts: tuple[str, ...] = ("Create key", "Create a key", "New key", "Generate", "Create", "新建")
+    key_pattern: str = r"(sk-[A-Za-z0-9_\-]{16,})"
+    key_selector: str = ""
+    wait_ms: int = 6000
+
+
+@dataclass(slots=True)
 class Target:
     id: str
     name: str
@@ -81,6 +96,8 @@ class Target:
     # 建 Key
     key_request: KeyRequest | None = None
     key_json_path: str = "key"
+    # 只有 console 能建 Key 时用这个（与 key_request 二选一）
+    key_ui: "KeyUi | None" = None
     # 说明
     requires: tuple[str, ...] = ("email", "password")
     captcha: str = ""
@@ -117,6 +134,52 @@ TARGETS: dict[str, Target] = {
         captcha="turnstile",
         docs="docs/FREE-LINES-SURVEY-2026-11.md",
         note="登录页挂 Turnstile：接 captchahub（本地 solver / 浏览器）",
+    ),
+    "quadcode": Target(
+        id="quadcode",
+        name="Quadcode AI（免费起步 + 促销码加额度）",
+        # 按钮是脚本不是链接（官方文档明确说了），所以只能浏览器点
+        signup_url="https://quadcode.ai/",
+        # 实测 DOM（2026-11-30）：
+        #   input[autocomplete=given-name]    First name
+        #   input[autocomplete=family-name]   Last name
+        #   input[type=email][autocomplete=email]
+        #   input[autocomplete=new-password]
+        #   input[placeholder="Promo code (optional)"]
+        #   input[name=cf-turnstile-response]  ← Turnstile
+        #   button[type=submit] 文案 "Continue"（校验中会变成 "Verifying security check…"）
+        email_selectors=("input[type='email'][autocomplete='email']", "input[type='email']"),
+        password_selectors=("input[autocomplete='new-password']", "input[type='password']"),
+        extra_fields=(
+            ("input[autocomplete='given-name']", "first"),
+            ("input[autocomplete='family-name']", "last"),
+            ("input[placeholder*='Promo code' i]", "promo"),
+        ),
+        submit_texts=("Continue", "Create account", "Sign up"),
+        success_pattern=r"quadcode\.ai/profile",
+        captcha="turnstile",
+        docs="docs/QUADCODE-POOL.md",
+        note="注册页挂 Cloudflare Turnstile；注册后跳到 /profile/overview；促销码可在注册时或 /profile/plans 兑换",
+    ),
+    "oneai": Target(
+        id="oneai",
+        name="One AI API Key（$10 赠额 + 每日 100 次 + 47 个免费模型）",
+        signup_url="https://oneaiapikey.com/console/sign-up",
+        # 实测表单字段（HTML 里就有）：email / code / username / password
+        email_selectors=("input[name='email']", "input[type='email']"),
+        password_selectors=("input[name='password']", "input[type='password']"),
+        code_selectors=("input[name='code']", "input[autocomplete='one-time-code']", "input[inputmode='numeric']"),
+        extra_fields=(("input[name='username']", "user"),),
+        submit_texts=("Create account", "Sign up", "Continue", "Create"),
+        success_pattern=r"oneaiapikey\.com/console",
+        # 建 Key 只能走控制台 UI（/v1/keys 回 404 Invalid URL）
+        key_ui=KeyUi(
+            page_url="https://oneaiapikey.com/console/keys",
+            create_texts=("Create key", "Create a key", "New key", "Generate", "Create"),
+        ),
+        captcha="turnstile",
+        docs="docs/UNCENSORED-API-POOL.md",
+        note="注册页挂 Turnstile（运行时注入）→ 走 captchahub 浏览器腿；建 Key 在 /console/keys",
     ),
     "inferway": Target(
         id="inferway",
@@ -334,6 +397,7 @@ def run_signup(
     create_key: bool = True,
     first_name: str = "Alex",
     last_name: str = "Chen",
+    promo_code: str = "",
 ) -> dict[str, Any]:
     """跑一遍：注册 → 拿 Key。返回 {ok, api_key, url, cookies, steps}。"""
     spec = target(target_id)
@@ -352,7 +416,7 @@ def run_signup(
 
         # 额外必填（名字等）
         for selector, key in spec.extra_fields:
-            value = {"first": first_name, "last": last_name}.get(key, "")
+            value = {"first": first_name, "last": last_name, "promo": promo_code, "user": email.split("@")[0]}.get(key, "")
             if value and _fill(page, (selector,), value):
                 steps.append({"step": f"field:{key}", "ok": True})
 
@@ -439,7 +503,31 @@ def run_signup(
         cookies = {c["name"]: c["value"] for c in context.cookies()}
         result: dict[str, Any] = {"ok": landed, "url": page.url, "cookies": cookies, "steps": steps}
 
-        if landed and create_key and spec.key_request is not None:
+        if landed and create_key and spec.key_ui is not None:
+            ui = spec.key_ui
+            try:
+                page.goto(ui.page_url, wait_until="domcontentloaded", timeout=60000)
+                page.wait_for_timeout(3000)
+                clicked = _click_texts(page, ui.create_texts)
+                page.wait_for_timeout(ui.wait_ms)
+                key = ""
+                if ui.key_selector:
+                    try:
+                        node = page.locator(ui.key_selector).first
+                        if node.count():
+                            key = (node.inner_text(timeout=3000) or "").strip()
+                    except Exception:  # noqa: BLE001
+                        key = ""
+                if not key:
+                    body = page.evaluate("() => document.body ? document.body.innerText : ''") or ""
+                    match = re.search(ui.key_pattern, str(body))
+                    key = match.group(1) if match else ""
+                result["api_key"] = key
+                steps.append({"step": "create_key_ui", "ok": bool(key), "clicked": clicked})
+            except Exception as exc:  # noqa: BLE001
+                result["api_key"] = ""
+                steps.append({"step": "create_key_ui", "ok": False, "error": str(exc)[:160]})
+        elif landed and create_key and spec.key_request is not None:
             request = spec.key_request
             try:
                 response = context.request.fetch(

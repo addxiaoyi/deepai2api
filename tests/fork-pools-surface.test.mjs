@@ -165,15 +165,15 @@ test("panel: 号池独立成页，不再挤在 DeepAI 设置里", () => {
   assert.equal((page.match(/<LinePools[^>]*\/>/g) ?? []).length, 0, "DeepAI 设置页不应再挂 LinePools");
   assert.ok(page.includes("#/pools"), "DeepAI 设置页要指向号池中心");
 
-  // 仍然保留 MoonAI，避免覆盖别人的改动
-  assert.ok(page.includes("<MoonAI />"), "MoonAI 挂载被弄丢了");
+  // MoonAI 已拆到独立页签（Pools → MoonAI），DeepAI 页里不该再有它
+  assert.equal((page.match(/<MoonAI\s*\/>/g) ?? []).length, 0, "MoonAI 应已迁出 DeepAI 页");
 
   // 路由：/admin/pools 与 /admin/pools/[line]
   const overview = join(root, "patches/files/src/routes/(app)/admin/pools/+page.svelte");
   const perLine = join(root, "patches/files/src/routes/(app)/admin/pools/[line]/+page.svelte");
   assert.ok(existsSync(overview), "缺少 /admin/pools 页面");
   assert.ok(existsSync(perLine), "缺少 /admin/pools/[line] 页面");
-  assert.ok(readFileSync(perLine, "utf8").includes("lineFromPath"), "每条线要从 URL 解析出 line");
+  assert.ok(readFileSync(perLine, "utf8").includes("segment()"), "每条线/每个种类要从 URL 解析出来");
 });
 
 test("panel: 两条线都有启动/停止/导入/导出入口", () => {
@@ -221,7 +221,7 @@ test("panel: 六条线各有独立页面（LinePools）", () => {
     assert.ok(card.includes(fn), `LinePools 缺少 ${fn}`);
   }
   // 左栏 = 号池列表，等于侧边栏入口
-  assert.ok(card.includes("lines as row"), "缺号池列表渲染");
+  assert.ok(card.includes("group.rows as row"), "缺分组列表渲染");
   assert.match(card, /select\(row\.id\)/);
   // 轮询要能停
   assert.match(card, /clearInterval/);
@@ -240,5 +240,36 @@ test("panel: 六条线各有独立页面（LinePools）", () => {
 
   // 独立页面里挂它（不是 DeepAI 设置页）
   const hub = read("patches/files/src/lib/components/admin/Settings/AdminPoolsPage.svelte");
-  assert.match(hub, /<LinePools initial=\{line\} \/>/, "号池中心要以 initial 传入选中的线");
+  assert.match(hub, /<LinePools initial=\{line\} \{kind\} \/>/, "号池中心要以 initial + kind 传入");
+});
+
+// ------------------------------------------------ 分组侧边栏 + 滚动
+
+test("panel: 号池按种类分组，左栏自己滚动", () => {
+  const card = readFileSync(join(root, "patches/files/src/lib/components/admin/Settings/LinePools.svelte"), "utf8");
+  // 分组渲染
+  assert.ok(card.includes("KIND_ORDER"), "缺种类顺序");
+  assert.ok(card.includes("KIND_LABEL"), "缺种类中文名");
+  assert.match(card, /groups as group/, "左栏要按 group 渲染");
+  assert.ok(card.includes("data-group={group.id}"), "每个分组要有可断言的标记");
+  assert.ok(card.includes("data-testid=\"pool-group-rail\""), "缺左栏测试标记");
+  // 左栏可滚动 + 栅格允许收缩（否则父容器滚不动）
+  assert.match(card, /max-h-\[60vh\][^"]*overflow-y-auto/, "左栏没有滚动容器");
+  assert.ok(card.includes("min-h-0"), "grid 容器缺 min-h-0，子元素会撑破父级");
+});
+
+test("panel: 号池中心有种类页签，且根容器可滚动", () => {
+  const hub = readFileSync(join(root, "patches/files/src/lib/components/admin/Settings/AdminPoolsPage.svelte"), "utf8");
+  assert.ok(hub.includes("KIND_TABS"), "缺种类页签");
+  assert.ok(hub.includes("data-testid=\"pool-kind-tabs\""), "缺页签标记");
+  assert.ok(hub.includes("#/pools/${tab.id}"), "页签要能深链到某个种类");
+  assert.match(hub, /overflow-y-auto/, "号池中心根容器必须自己能滚");
+  assert.ok(hub.includes("<LinePools initial={line} {kind} />"), "要把 kind 传给 LinePools");
+});
+
+test("panel: /admin/pools/<kind> 直接打开某个种类", () => {
+  const page = readFileSync(join(root, "patches/files/src/routes/(app)/admin/pools/[line]/+page.svelte"), "utf8");
+  assert.ok(page.includes("KINDS"), "缺种类白名单");
+  assert.ok(page.includes("isKind"), "要区分线 id 与种类");
+  assert.ok(page.includes("<AdminPoolsPage {line} {kind} />"), "要把 kind 传下去");
 });

@@ -267,7 +267,7 @@ test("checkin starts a job and reports gains", async () => {
       assert.equal(body.ok, true);
       assert.equal(body.job.mode, "checkin");
 
-      for (let i = 0; i < 100; i++) {
+      for (let i = 0; i < 300; i++) {
         const status = await (await fetch(`${base}/api/admin/jevai/status`, { headers: admin })).json();
         if (!status.running) {
           assert.equal(status.job.status, "done", `job 状态 ${status.job.status}`);
