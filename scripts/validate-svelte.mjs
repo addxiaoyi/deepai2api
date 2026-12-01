@@ -39,7 +39,20 @@ try {
   process.exit(2);
 }
 
-const tsPreprocess = sveltePreprocess({ typescript: true });
+// `importsNotUsedAsValues: "preserve"` 必须加：
+// TypeScript 不认识 `$user` 这种 Svelte store 自动订阅语法，会把 `import { user }`
+// 当成「未使用的导入」直接删掉，随后 Svelte 报 `$user is an illegal variable name`。
+// 真实的 vite 构建走 svelte 插件，不会有这个问题——这是单文件校验独有的坑。
+const tsPreprocess = sveltePreprocess({
+  typescript: {
+    compilerOptions: {
+      // TypeScript 默认会把「只在 `$store` 语法里出现」的导入当成未使用并删掉，
+      // 随后 Svelte 报 `$user is an illegal variable name`。
+      // verbatimModuleSyntax 让它原样保留导入。真实 vite 构建走 svelte 插件，不受影响。
+      verbatimModuleSyntax: true,
+    },
+  },
+});
 const IGNORED_WARNINGS = new Set([
   "a11y_click_events_have_key_events",
   "a11y_no_static_element_interactions",
