@@ -12,6 +12,8 @@ import { spawnSync } from "node:child_process";
 import { dirname, join } from "node:path";
 import { createLimiter } from "./concurrency.mjs";
 import { createJevaiRoutes } from "./routes/jevai.mjs";
+import { createCleveraiRoutes } from "./routes/cleverai.mjs";
+import { createQuickworkRoutes } from "./routes/quickwork.mjs";
 import { escapeLabel, makeHistogram, observe, renderHistogram } from "./metrics.mjs";
 
 import { chatToMessage, messagesToChat, streamAsAnthropic } from "./anthropic.mjs";
@@ -1064,181 +1066,6 @@ export function createGateway({ config, lane, store, scheduler, log = () => {} }
    * function calling 在 relay 里做了双向翻译，所以 Cline / Continue / Roo
    * 这类工具可以直接把它当 OpenAI 端点用。
    */
-  async function handleCleverai(req, res, path, url, auth) {
-    if (path === "/cleverai/v1/models" && req.method === "GET") {
-      const catalog = [
-        { id: "cleverai/default", engine: cleveraiPool.engine },
-        { id: "openai-gpt-6-luna", engine: "openai-gpt-6-luna" },
-        { id: "antropic-calude-sonnet-5-5", engine: "antropic-calude-sonnet-5-5" },
-        { id: "google-gemini-3-8-flash", engine: "google-gemini-3-8-flash" },
-        { id: "xai-grok-4-7", engine: "xai-grok-4-7" },
-      ];
-      return sendJson(res, 200, {
-        object: "list",
-        data: catalog.map((row) => ({
-          id: row.id,
-          object: "model",
-          created: Math.floor(stats.startedAt / 1000),
-          owned_by: "cleverai",
-          engine: row.engine,
-        })),
-      });
-    }
-
-    if ((path === "/cleverai/v1/chat/completions" || path === "/cleverai/v1/completions") && req.method === "POST") {
-      let body;
-      try {
-        body = await readJson(req);
-      } catch (cause) {
-        return fail(res, cause);
-      }
-      const model = String(body.model ?? "");
-      const tools = Array.isArray(body.tools) ? body.tools : null;
-      const messages = Array.isArray(body.messages)
-        ? body.messages
-        : typeof body.prompt === "string"
-          ? [{ role: "user", content: body.prompt }]
-          : [];
-      if (!messages.length) {
-        return sendJson(res, 400, errorBody("messages 不能为空。", "invalid_request_error", "bad_request"));
-      }
-      const controller = new AbortController();
-      res.on("close", () => controller.abort());
-      const engine = resolveCleveraiEngine(model || cleveraiPool.engine);
-      bump(`cleverai/${engine}`);
-
-      if (body.stream === true) {
-        stats.streams++;
-        res.writeHead(200, {
-          "Content-Type": "text/event-stream",
-          "Cache-Control": "no-store",
-          "X-Accel-Buffering": "no",
-        });
-        try {
-          for await (const chunk of cleveraiRelay.streamOpenAI({
-            messages,
-            model,
-            tools,
-            signal: controller.signal,
-          })) {
-            if (res.writableEnded) break;
-            if (!res.write(chunk)) {
-              await new Promise((resolve) => {
-                res.once("drain", resolve);
-                res.once("close", resolve);
-              });
-            }
-          }
-        } catch (cause) {
-          if (!controller.signal.aborted) {
-            log("error", `cleverai stream failed: ${cause?.message ?? cause}`);
-            // 头已经发了，只能补一个错误帧再收尾。
-            if (!res.writableEnded) {
-              res.write(
-                `data: ${JSON.stringify({ error: { message: String(cause?.message ?? "upstream error"), type: "upstream_error" } })}\n\n`,
-              );
-            }
-          }
-        }
-        if (!res.writableEnded) res.end();
-        return;
-      }
-
-      try {
-        const completion = await cleveraiRelay.complete({ messages, model, tools, signal: controller.signal });
-        const notice = completion["x_cleverai_notice"];
-        return sendJson(res, 200, completion, notice ? { "X-Cleverai-Notice": String(notice) } : {});
-      } catch (cause) {
-        return fail(res, cause);
-      }
-    }
-
-    if (path === "/cleverai/v1/usage" && req.method === "GET") {
-      return sendJson(res, 200, { ok: true, pool: safeStats(cleveraiPool), relay: cleveraiRelay.status() });
-    }
-
-    // Anthropic 面：Claude Code / 任何说 /v1/messages 的客户端。
-    // 复用既有翻译层（messagesToChat / chatToMessage / streamAsAnthropic），
-    // 中间只换成 cleverai 的号池与 tools 映射。
-    if (path === "/cleverai/v1/messages" && req.method === "POST") {
-      let body;
-      try {
-        body = await readJson(req);
-      } catch (cause) {
-        return fail(res, cause);
-      }
-      const chat = messagesToChat(body, { model: String(body.model ?? cleveraiPool.engine) });
-      if (!Array.isArray(chat.messages) || !chat.messages.length) {
-        return sendJson(res, 400, errorBody("messages 不能为空。", "invalid_request_error", "bad_request"));
-      }
-      const controller = new AbortController();
-      res.on("close", () => controller.abort());
-      const engine = resolveCleveraiEngine(chat.model || cleveraiPool.engine);
-      const requestId = `msg_${randomBytes(12).toString("hex")}`;
-      bump(`cleverai/${engine}`);
-
-      if (body.stream === true) {
-        stats.streams++;
-        res.writeHead(200, {
-          "Content-Type": "text/event-stream",
-          "Cache-Control": "no-store",
-          "X-Accel-Buffering": "no",
-        });
-        const openAiChunks = (async function* () {
-          const encoder = new TextEncoder();
-          for await (const chunk of cleveraiRelay.streamOpenAI({
-            messages: chat.messages,
-            model: chat.model,
-            tools: chat.tools,
-            signal: controller.signal,
-          })) {
-            yield encoder.encode(chunk);
-          }
-        })();
-        try {
-          for await (const event of streamAsAnthropic(openAiChunks, { model: engine, requestId })) {
-            if (res.writableEnded) break;
-            if (!res.write(event)) {
-              await new Promise((resolve) => {
-                res.once("drain", resolve);
-                res.once("close", resolve);
-              });
-            }
-          }
-        } catch (cause) {
-          log("error", `cleverai anthropic stream failed: ${cause?.message ?? cause}`);
-          if (!res.writableEnded) res.destroy();
-          return;
-        }
-        if (!res.writableEnded) res.end();
-        return;
-      }
-
-      try {
-        const completion = await cleveraiRelay.complete({
-          messages: chat.messages,
-          model: chat.model,
-          tools: chat.tools,
-          signal: controller.signal,
-        });
-        const notice = completion["x_cleverai_notice"];
-        return sendJson(
-          res,
-          200,
-          chatToMessage(completion, { model: engine, requestId }),
-          notice ? { "X-Cleverai-Notice": String(notice) } : {},
-        );
-      } catch (cause) {
-        return fail(res, cause);
-      }
-    }
-
-    return sendJson(
-      res,
-      404,
-      errorBody(`No cleverai route for ${req.method} ${path}.`, "invalid_request_error", "not_found"),
-    );
-  }
 
   async function handleSearch(req, res, path) {
     let payload;
@@ -3024,85 +2851,8 @@ export function createGateway({ config, lane, store, scheduler, log = () => {} }
     }
 
     /* ------------------------------------------ AWS Quick（会话中继，无注册） */
-    if (path === "/api/admin/quickwork/status" && req.method === "GET") {
-      return sendJson(res, 200, {
-        ok: true,
-        line: QUICKWORK_LINE.id,
-        kind: QUICKWORK_LINE.kind,
-        signupAvailable: false,
-        outpostDefault: QUICKWORK_LINE.apiBase,
-        pool: safeStats(quickworkPool),
-        sessions: quickworkSummary(quickworkPool),
-        note: "quick.aws.com 是 ServiceNow SSO 入口，没有注册出口；只能复用已登录会话",
-      });
-    }
+    if (await handleQuickworkRoutes(req, res, path)) return;
 
-    if (path === "/api/admin/quickwork/pool" && req.method === "GET") {
-      const limit = Math.min(500, Math.max(1, Number(params.get("limit") ?? 200)));
-      return sendJson(res, 200, {
-        ok: true,
-        schema: QUICKWORK_LINE.schema,
-        stats: safeStats(quickworkPool),
-        sessions: quickworkSummary(quickworkPool),
-        accounts: quickworkPool.accounts.slice(-limit).map(maskQuickworkSession),
-      });
-    }
-
-    if (path === "/api/admin/quickwork/pool/import" && req.method === "POST") {
-      let body;
-      try {
-        body = await readJson(req);
-      } catch (cause) {
-        return fail(res, cause);
-      }
-      const token = String(body.apiKey ?? body.token ?? "").trim();
-      const outpost = String(body.outpost ?? QUICKWORK_LINE.apiBase).trim() || QUICKWORK_LINE.apiBase;
-      if (!token) {
-        return sendJson(res, 400, errorBody("需要 token（Quick 的 instance token）。", "invalid_request_error", "bad_request"));
-      }
-      const { account, created } = quickworkPool.add({
-        email: String(body.email ?? body.label ?? "quick-session").trim(),
-        name: String(body.label ?? body.email ?? "quick-session").trim(),
-        apiKey: token,
-        outpost,
-        engine: "session-import",
-      });
-      return sendJson(res, created ? 201 : 200, {
-        ok: true,
-        created,
-        session: maskQuickworkSession(account),
-        pool: safeStats(quickworkPool),
-      });
-    }
-
-    if (path === "/api/admin/quickwork/pool/export" && (req.method === "POST" || req.method === "GET")) {
-      const format = String(params.get("format") ?? "tokens");
-      const stamp = new Date().toISOString().replace(/[:.]/g, "-");
-      const file = resolve(config.dataDir, "exports", `quickwork-${stamp}.${format === "json" ? "jsonl" : "txt"}`);
-      const result = quickworkPool.exportTo(file, { format: format === "json" ? "jsonl" : "keys" });
-      return sendJson(res, 200, { ok: true, ...result, format });
-    }
-
-    if (path === "/api/admin/quickwork/test" && req.method === "POST") {
-      let body = {};
-      try {
-        body = await readJson(req);
-      } catch {
-        body = {};
-      }
-      const label = String(body.label ?? "").trim();
-      const targets = label ? quickworkPool.accounts.filter((a) => a.name === label || a.email === label) : quickworkPool.accounts;
-      if (!targets.length) {
-        return sendJson(res, 400, errorBody("池里没有匹配的会话。", "invalid_request_error", "no_session"));
-      }
-      const results = [];
-      for (const account of targets) {
-        const info = await quickworkProbe(account);
-        quickworkPool.recordResult(account.id, { ok: info.ok, error: info.ok ? null : "outpost/token 不可用" });
-        results.push({ label: account.name, ...info });
-      }
-      return sendJson(res, 200, { ok: results.some((r) => r.ok), results, pool: safeStats(quickworkPool) });
-    }
 
     /* ------------------------------------------- 上游漂移 / 自动逆向（只读） */
     // 定时任务（scripts/rev-watch.mjs）把快照 / diff / overlay 写进 <data>/introspect/，
@@ -4089,50 +3839,8 @@ export function createGateway({ config, lane, store, scheduler, log = () => {} }
     if (limited) return sendJson(res, limited.status, limited.body, limited.headers);
 
     // AWS Quick 会话中继：/quickwork/v1/* → 该会话自己的本地 outpost
-    if (path.startsWith("/quickwork/v1/")) {
-      const gate = authorizeApi(req, url);
-      if (!gate.ok) {
-        return sendJson(
-          res,
-          401,
-          errorBody("缺少 API Key。用管理台创建的 sk-dcg-… 作为 Bearer Token。", "invalid_request_error", "invalid_api_key"),
-        );
-      }
-      const account = quickworkPool.pick();
-      if (!account) {
-        return sendJson(res, 503, errorBody("没有可用的 Quick 会话：先导入 instance token。", "upstream_error", "no_session"));
-      }
-      let body = null;
-      if (req.method !== "GET" && req.method !== "HEAD") {
-        try {
-          body = Buffer.from(await readBody(req));
-        } catch (cause) {
-          return fail(res, cause);
-        }
-      }
-      let response;
-      try {
-        response = await quickworkForward({
-          account,
-          req,
-          path: `/${path.slice("/quickwork/v1/".length)}`,
-          body,
-          headers: req.headers,
-        });
-      } catch (cause) {
-        quickworkPool.recordResult(account.id, { ok: false, error: `transport: ${cause.message}` });
-        return fail(res, cause);
-      }
-      const blamed = [401, 403].includes(response.status) || response.status >= 500;
-      quickworkPool.recordResult(account.id, { ok: !blamed });
-      const text = await response.text().catch(() => "");
-      res.writeHead(response.status, {
-        "Content-Type": response.headers.get("content-type") ?? "application/json",
-        "Cache-Control": "no-store",
-        "X-Quick-Session": String(account.id),
-      });
-      return res.end(text);
-    }
+    if (await handleQuickworkRoutes(req, res, path)) return;
+
 
     // 六条 OpenAI 兼容线的反代面：/<line>/v1/*（鉴权在上面的 auth 里做过）
     const relayLine = OPENAI_LINES.find((line) => path.startsWith(line.relayPrefix));
@@ -4338,6 +4046,44 @@ export function createGateway({ config, lane, store, scheduler, log = () => {} }
   });
 
   // 合并写有 100ms 窗口，退出前必须把它们刷掉，否则最后几个请求的计数会丢
+  const handleQuickworkRoutes = createQuickworkRoutes({
+    sendJson,
+    errorBody,
+    fail,
+    readJson,
+    readBody,
+    readFileSync,
+    log,
+    safeStats,
+    authorizeApi,
+    quickworkPool,
+    quickworkForward,
+    quickworkSummary,
+    maskQuickworkSession,
+    QUICKWORK_LINE,
+    join,
+    config,
+    stats,
+  });
+
+  const handleCleverai = createCleveraiRoutes({
+    sendJson,
+    errorBody,
+    fail,
+    readJson,
+    log,
+    stats,
+    randomBytes,
+    cleveraiPool,
+    cleveraiRelay,
+    resolveCleveraiEngine,
+    bump,
+    safeStats,
+    messagesToChat,
+    chatToMessage,
+    streamAsAnthropic,
+  });
+
   // 路由模块：依赖全部注入，模块自己不 import 业务代码
   const handleJevaiRoutes = createJevaiRoutes({
     sendJson,

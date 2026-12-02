@@ -432,3 +432,105 @@ if (!locked.ok && locked.reason === "error") throw locked.error;
 
 拆分模式已经验证过，后面每组都是同一个套路：
 `create<Group>Routes(ctx)` → 返回 `true | undefined` → 主链一行委派。
+
+
+---
+
+# 第七轮：再拆两组路由
+
+## 拆出来的
+
+| 模块 | 行数 | 内容 |
+| --- | --- | --- |
+| `src/routes/cleverai.mjs` | 211 | `/cleverai/v1/*` 全部（OpenAI 兼容 + Anthropic 兼容） |
+| `src/routes/quickwork.mjs` | 172 | quickwork 管理面 5 个 + 反代面 |
+
+`server.mjs`：4746 → **4364 行**（累计 -382）
+
+## 路由清单守卫
+
+拆模块最容易犯两种错：**搬丢了**、**搬重了**（同一 path 注册两次，后面那个永远不生效）。
+
+新增 `tests/route-registry.test.mjs`（5 条）：
+
+- 路由总数不低于 120 的基线
+- 没有重复注册（key 是 `kind:method:path` —— 同一 path 分 GET/POST 是正常的）
+- 已抽出的组确实在模块里
+- 搬走的路由不再留在 server.mjs
+- 每个 `src/routes/*.mjs` 都能 import，且导出了 `create*` 工厂函数
+
+还写了个一次性对账脚本，拆完对比前后路由集合：
+
+```
+原路由 120 个，现在 server 100 + 模块 20
+丢失的路由: 无 ✓
+新增的路由: 无
+```
+
+## 这一轮撞出的 bug
+
+### `resolve` 不存在 → 网关启动即崩
+
+quickwork 的导出路由用了 `resolve(config.dataDir, "exports", ...)`，但 server.mjs
+从来没 import 过 `resolve`（`node:path` 只导了 `dirname` / `join`）。
+
+拆模块后第一次启动就崩：
+
+```
+ReferenceError: resolve is not defined
+    at createGateway (server.mjs:4063)
+```
+
+改成 `join` —— 对 `dataDir` 这种已经是绝对路径的场景，行为一致。
+顺带说明这条路由之前**从来没跑通过**。
+
+### `url` 不在作用域
+
+quickwork 反代面要 `authorizeApi(req, url)`，但模块签名只有 `(req, res, path, params)`。
+
+修法不是再加一个参数，而是让模块自己算：
+
+```js
+return async function handleQuickwork(req, res, path) {
+  const url = new URL(req.url ?? "/", `http://${req.headers.host ?? "127.0.0.1"}`);
+  const params = url.searchParams;
+```
+
+这样两个调用点（`handleAdmin` 和 `route`）都只传 `(req, res, path)`，
+不用管各自作用域里有没有 `url` / `params`。
+
+### `QUICKWORK_LINE` 没注入
+
+模块里引用了 server.mjs 的模块级常量，但 ctx 里没传。补上。
+
+## 一个规律
+
+三次拆分（jevai / cleverai / quickwork），**每组都撞出一个之前没暴露的 bug**：
+
+| 组 | bug |
+| --- | --- |
+| jevai | `params` 作用域错位 → 反代面查询参数全坏 |
+| cleverai | （这组干净，因为本来就是完整函数） |
+| quickwork | `resolve` 未导入 → 路由必然崩；`url` 不在作用域；`QUICKWORK_LINE` 未注入 |
+
+共同点：**这些路由从来没被真正调用过**。抽模块像做了一次强制代码审查。
+
+## 验证
+
+| 项 | 结果 |
+| --- | --- |
+| `node --test tests/*.test.mjs` | **406 / 406** |
+| 路由对账 | 120 → 120，无丢失无重复 |
+| `/healthz`、`/api/admin/lines`、`/jevai/status`、`/quickwork/status`、`/domains`、`/cleverai/v1/models`、`/metrics` | 200 ×7 |
+| `/quickwork/v1/models`（无 Key） | 401（正确） |
+| `/cleverai/v1/chat/completions`（无号） | `no_account`（正确） |
+
+## 下一批
+
+| 区块 | 行数 | 难点 |
+| --- | --- | --- |
+| `/api/admin/lines` 总览 | ~200 | 依赖 readinessFor / describeLine，得先抽这两个 |
+| `/api/admin/jevai/connect` | ~200 | 大半是 OAuth 流程 |
+| `/api/admin/poe/*` | ~179 | 8 个路由 |
+| `/api/admin/proxies/*` | ~171 | 6 个路由 |
+| `/v1/embeddings` | ~293 | deepai 主体，最难 |

@@ -115,7 +115,8 @@
     "test:profile": "node --test tests/profile-cleanup.test.mjs",
     "verify:vendor": "node scripts/verify-vendor.mjs",
     "test:observability": "node --test tests/backpressure.test.mjs tests/log-format.test.mjs tests/metrics-histogram.test.mjs",
-    "test:coverage": "node --test --experimental-test-coverage tests/*.test.mjs"
+    "test:coverage": "node --test --experimental-test-coverage tests/*.test.mjs",
+    "test:routes": "node --test tests/route-registry.test.mjs"
   },
   "engines": {
     "node": ">=20"
