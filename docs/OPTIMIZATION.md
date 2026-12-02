@@ -534,3 +534,80 @@ return async function handleQuickwork(req, res, path) {
 | `/api/admin/poe/*` | ~179 | 8 个路由 |
 | `/api/admin/proxies/*` | ~171 | 6 个路由 |
 | `/v1/embeddings` | ~293 | deepai 主体，最难 |
+
+
+---
+
+# 第八轮：poe + proxies
+
+## 拆出来的
+
+| 模块 | 行数 | 内容 |
+| --- | --- | --- |
+| `src/routes/poe.mjs` | 131 | `/api/poe/*` 8 个路由（账号池 + 注册 + 日志） |
+| `src/routes/proxies.mjs` | 217 | `/api/admin/proxies/*` 6 个路由 + 订阅 DELETE |
+
+`server.mjs`：4364 → **4135 行**（本轮 -229，累计 4746 → 4135）
+
+## 撞出的 bug
+
+### `params` 又一次不在作用域
+
+和 quickwork 一模一样：`params` 只存在于 `handleAdmin`，`createGateway` 作用域没有。
+塞进 ctx 就变成 `ReferenceError: params is not defined`，**网关启动直接崩**。
+
+修法复用上一轮的经验：模块自己算。
+
+```js
+return async function handleProxies(req, res, path) {
+  const params = new URL(req.url ?? "/", `http://${req.headers.host ?? "127.0.0.1"}`).searchParams;
+```
+
+> 教训：`params` / `url` 这类「只在某个 handler 作用域里存在」的变量，
+> 一律不要走 ctx 注入。让模块自己从 `req` 算，两个调用点都干净。
+
+### 三个常量漏注入
+
+`DEFAULT_PROXY_FORMAT`、`PROXY_FORMATS`、`publicBase` 都在 server.mjs 顶层，
+但 ctx 里没传：
+
+```
+/api/admin/proxies/formats  → 500 DEFAULT_PROXY_FORMAT is not defined
+/api/admin/proxies/shares   → 500 publicBase is not defined
+```
+
+补上后 200。
+
+## 验证
+
+| 端点 | 结果 |
+| --- | --- |
+| `/api/admin/proxies` | 200 |
+| `/api/admin/proxies/formats` | 200 |
+| `/api/admin/proxies/shares` | 200 |
+| `POST /api/admin/proxies/share` | 201 |
+| `POST /api/admin/proxies/apply` | 200 |
+| `/api/poe/health`、`/accounts`、`/register`、`/register/log` | 200 ×4 |
+| `/api/poe/register/log?download=1` | 200 |
+| `node --test tests/*.test.mjs` | **406 / 406** |
+| 路由对账 | 无丢失 |
+
+## 现在的模块分布
+
+| 文件 | 行数 |
+| --- | --- |
+| `src/server.mjs` | 4135 |
+| `src/routes/jevai.mjs` | 272 |
+| `src/routes/proxies.mjs` | 217 |
+| `src/routes/cleverai.mjs` | 211 |
+| `src/routes/quickwork.mjs` | 172 |
+| `src/routes/poe.mjs` | 131 |
+
+## 还剩下
+
+| 区块 | 行数 | 备注 |
+| --- | --- | --- |
+| `/api/admin/lines` 总览 | ~200 | 要先抽 `readinessFor` / `describeLine` |
+| `/v1/embeddings` | ~293 | deepai 主体，最难 |
+| `/api/admin/jevai/connect` | ~200 | 大半 OAuth |
+| `/api/admin/register` + `/keys` | ~150 | 核心管理面，动之前多测 |

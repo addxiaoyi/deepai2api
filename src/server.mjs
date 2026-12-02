@@ -14,6 +14,8 @@ import { createLimiter } from "./concurrency.mjs";
 import { createJevaiRoutes } from "./routes/jevai.mjs";
 import { createCleveraiRoutes } from "./routes/cleverai.mjs";
 import { createQuickworkRoutes } from "./routes/quickwork.mjs";
+import { createPoeRoutes } from "./routes/poe.mjs";
+import { createProxyRoutes } from "./routes/proxies.mjs";
 import { escapeLabel, makeHistogram, observe, renderHistogram } from "./metrics.mjs";
 
 import { chatToMessage, messagesToChat, streamAsAnthropic } from "./anthropic.mjs";
@@ -1954,175 +1956,8 @@ export function createGateway({ config, lane, store, scheduler, log = () => {} }
     }
 
     // 出口分发：把代理写进 data/proxies/<line>.txt，其它注册机自动吃
-    if (path === "/api/admin/proxies" && req.method === "GET") {
-      return sendJson(res, 200, {
-        ok: true,
-        pool: safeStats(proxyscrapePool),
-        share: proxyShareStatus(config.dataDir),
-      });
-    }
+    if (await handleProxiesRoutes(req, res, path)) return;
 
-    if (path === "/api/admin/proxies/apply" && req.method === "POST") {
-      let body = {};
-      try {
-        body = await readJson(req);
-      } catch {
-        body = {};
-      }
-      const lines = Array.isArray(body.lines) && body.lines.length ? body.lines.map(String) : undefined;
-      const share = applyProxies({
-        pool: proxyscrapePool,
-        dataDir: config.dataDir,
-        ...(lines ? { lines } : {}),
-        limitPerLine: Number(body.limitPerLine ?? 0) || 0,
-      });
-      log("info", `proxies: 已分发 ${share.total} 条代理到 ${share.lines.length} 条线`);
-      return sendJson(res, 200, { ok: true, ...share });
-    }
-
-    /* ------------------------------------------- 代理导出 / 订阅（给别的设备） */
-
-    if (path === "/api/admin/proxies/formats" && req.method === "GET") {
-      return sendJson(res, 200, {
-        ok: true,
-        defaultFormat: DEFAULT_PROXY_FORMAT,
-        formats: Object.entries(PROXY_FORMATS).map(([id, meta]) => ({ id, ...meta })),
-      });
-    }
-
-    if ((path === "/api/admin/proxies/export" || path === "/api/admin/proxies/download") && (req.method === "GET" || req.method === "POST")) {
-      const format = PROXY_FORMATS[String(params.get("format") ?? "")]
-        ? String(params.get("format"))
-        : DEFAULT_PROXY_FORMAT;
-      const aliveOnly = ["1", "true", "yes"].includes(String(params.get("alive") ?? "").toLowerCase());
-      const limit = Math.max(0, Number(params.get("limit") ?? 0) || 0);
-      let rows = proxyscrapePool.usable().map((proxy) => ({
-        scheme: proxy.scheme,
-        host: proxy.host,
-        port: proxy.port,
-        username: proxy.username,
-        password: proxy.password,
-        status: proxy.status,
-        cooldownUntil: proxy.cooldownUntil ?? 0,
-      }));
-      if (aliveOnly) {
-        const { alive } = await probeProxies(rows, { timeoutMs: 4000, concurrency: 8 });
-        rows = alive.map((item) => item.proxy);
-      }
-      if (limit > 0) rows = rows.slice(0, limit);
-      const body = renderProxies(rows, format, { name: String(params.get("name") ?? "proxyscrape") });
-      const name = proxyExportFileName(format);
-      if (params.get("download") === "1") {
-        const payload = Buffer.from(body, "utf8");
-        res.writeHead(200, {
-          "Content-Type": PROXY_FORMATS[format].contentType,
-          "Content-Length": String(payload.length),
-          "Content-Disposition": `attachment; filename="${name}"`,
-          "Cache-Control": "no-store",
-        });
-        return res.end(payload);
-      }
-      return sendJson(res, 200, {
-        ok: true,
-        format,
-        rows: rows.length,
-        aliveOnly,
-        body,
-        formats: Object.keys(PROXY_FORMATS),
-      });
-    }
-
-    if (path === "/api/admin/proxies/check" && req.method === "POST") {
-      let body = {};
-      try {
-        body = await readJson(req);
-      } catch {
-        body = {};
-      }
-      const timeoutMs = Math.min(15000, Math.max(500, Number(body.timeoutMs ?? 4000) || 4000));
-      const concurrency = Math.min(32, Math.max(1, Number(body.concurrency ?? 8) || 8));
-      const rows = proxyscrapePool.usable().map((proxy) => ({
-        endpoint: proxy.endpoint,
-        scheme: proxy.scheme,
-        host: proxy.host,
-        port: proxy.port,
-        username: proxy.username,
-        password: proxy.password,
-      }));
-      const { alive, dead } = await probeProxies(rows, { timeoutMs, concurrency });
-      for (const item of alive) proxyscrapePool.recordProxy(item.proxy.endpoint, { ok: true });
-      for (const item of dead) {
-        proxyscrapePool.recordProxy(item.proxy.endpoint, { ok: false, error: item.error ?? "unreachable" });
-      }
-      log("info", `proxies: 探测 ${rows.length} 条，活 ${alive.length}，死 ${dead.length}`);
-      return sendJson(res, 200, {
-        ok: true,
-        total: rows.length,
-        alive: alive.length,
-        dead: dead.length,
-        pool: safeStats(proxyscrapePool),
-        results: [...alive, ...dead].map((item) => ({
-          endpoint: `${item.proxy.scheme ?? "http"}://${item.proxy.host}:${item.proxy.port}`,
-          ok: item.ok,
-          ms: item.ms,
-          error: item.error ?? null,
-        })),
-      });
-    }
-
-    if (path === "/api/admin/proxies/shares" && req.method === "GET") {
-      return sendJson(res, 200, {
-        ok: true,
-        publicBase,
-        shares: proxyShares.list().map((share) => ({
-          ...maskProxyShare(share),
-          url: share.revoked ? null : shareUrlFor(share.token),
-        })),
-      });
-    }
-
-    if (path === "/api/admin/proxies/share" && req.method === "POST") {
-      let body = {};
-      try {
-        body = await readJson(req);
-      } catch {
-        body = {};
-      }
-      const minted = proxyShares.mint({
-        name: String(body.name ?? ""),
-        format: String(body.format ?? DEFAULT_PROXY_FORMAT),
-        note: String(body.note ?? ""),
-      });
-      return sendJson(res, minted.reused ? 200 : 201, {
-        ok: true,
-        reused: minted.reused,
-        share: maskProxyShare(minted),
-        token: minted.token,
-        url: shareUrlFor(minted.token),
-        format: minted.format,
-      });
-    }
-
-    const shareDelete = /^\/api\/admin\/proxies\/shares\/([^/]+)$/.exec(path);
-    if (shareDelete && req.method === "DELETE") {
-      const target = decodeURIComponent(shareDelete[1]);
-      const hard = ["1", "true"].includes(String(params.get("purge") ?? "").toLowerCase());
-      // 面板只拿得到打码令牌，所以也允许按 name 撤销
-      const share = proxyShares.find(target) ?? proxyShares.list().find((row) => row.name === target) ?? null;
-      if (!share) {
-        return sendJson(res, 404, errorBody("没有这条订阅。", "invalid_request_error", "not_found"));
-      }
-      const done = hard ? proxyShares.remove(share.token) : proxyShares.revoke(share.token);
-      if (!done) {
-        return sendJson(res, 404, errorBody("没有这条订阅。", "invalid_request_error", "not_found"));
-      }
-      return sendJson(res, 200, {
-        ok: true,
-        purged: hard,
-        name: share.name,
-        shares: proxyShares.list().map(maskProxyShare),
-      });
-    }
 
     /* --------------------------------------------------------- jevai 号池 */
     if (await handleJevaiRoutes(req, res, path, params)) return;
@@ -2951,106 +2786,8 @@ export function createGateway({ config, lane, store, scheduler, log = () => {} }
 
     /* --------------------------------------------------------------- poe 号池 */
 
-    if (path === "/api/poe/accounts" && req.method === "GET") {
-      return sendJson(res, 200, {
-        ok: true,
-        accounts: poePool.list(Number(new URL(req.url ?? "/", "http://127.0.0.1").searchParams.get("limit") ?? 100)),
-        counts: poePool.counts(),
-      });
-    }
+    if (await handlePoeRoutes(req, res, path)) return;
 
-    // Write entry used by the worker's `--push-url`, and by the WebUI's manual add.
-    if (path === "/api/poe/accounts" && req.method === "POST") {
-      let body;
-      try {
-        body = await readJson(req);
-      } catch (cause) {
-        return fail(res, cause);
-      }
-      try {
-        const { created, account } = poePool.upsert(body);
-        poePool.flush();
-        log("info", `poe 入池 ${account.email}（${account.status}，号池 ${poePool.accounts.length}）`);
-        return sendJson(res, created ? 201 : 200, {
-          ok: true,
-          created,
-          account: PoePool.public(account),
-          counts: poePool.counts(),
-        });
-      } catch (cause) {
-        return sendJson(res, 400, errorBody(cause.message, "invalid_request_error"));
-      }
-    }
-
-    const poeAccount = /^\/api\/poe\/accounts\/([^/]+)$/.exec(path);
-    if (poeAccount && req.method === "DELETE") {
-      if (!poePool.remove(poeAccount[1])) return sendJson(res, 404, errorBody("账号不存在。", "invalid_request_error"));
-      poePool.flush();
-      return sendJson(res, 200, { ok: true, counts: poePool.counts() });
-    }
-
-    if (path === "/api/poe/accounts/status" && req.method === "POST") {
-      let body;
-      try {
-        body = await readJson(req);
-      } catch (cause) {
-        return fail(res, cause);
-      }
-      if (!poePool.mark(body.email, body.status)) {
-        return sendJson(res, 404, errorBody("账号不存在或状态非法。", "invalid_request_error"));
-      }
-      poePool.flush();
-      return sendJson(res, 200, { ok: true, counts: poePool.counts() });
-    }
-
-    if (path === "/api/poe/health" && req.method === "GET") {
-      return sendJson(res, 200, { ok: true, counts: poePool.counts(), total: poePool.accounts.length });
-    }
-
-    if (path === "/api/poe/register" && req.method === "GET") {
-      return sendJson(res, 200, { ok: true, ...poe.status() });
-    }
-
-    if (path === "/api/poe/register" && req.method === "POST") {
-      let body = {};
-      try {
-        body = await readJson(req);
-      } catch (cause) {
-        return fail(res, cause);
-      }
-      try {
-        return sendJson(res, 202, { ok: true, ...poe.start(body) });
-      } catch (cause) {
-        return sendJson(res, cause.status ?? 400, errorBody(cause.message, "invalid_request_error", "register_error"));
-      }
-    }
-
-    if (path === "/api/poe/register/stop" && req.method === "POST") {
-      return sendJson(res, 200, { ok: true, ...poe.stop() });
-    }
-
-    if (path === "/api/poe/register/log" && req.method === "GET") {
-      const params = new URL(req.url ?? "/", "http://127.0.0.1").searchParams;
-      const level = ["debug", "info", "warn", "error"].includes(params.get("level"))
-        ? params.get("level")
-        : "";
-      if (params.get("download") === "1") {
-        const body = Buffer.from(poe.logText({ level }), "utf8");
-        res.writeHead(200, {
-          "Content-Type": "text/plain; charset=utf-8",
-          "Content-Length": String(body.length),
-          "Content-Disposition": `attachment; filename="poe-register-${level || "all"}.log"`,
-          "Cache-Control": "no-store",
-        });
-        res.end(body);
-        return;
-      }
-      return sendJson(res, 200, {
-        ok: true,
-        level: level || "all",
-        lines: poe.logSlice({ level, limit: Number(params.get("limit") ?? 120) }),
-      });
-    }
 
     /* ------------------------------------------- per-line 兜底（放在最后） */
     // 侧边栏会为**每一条线**都调 status/pool/keys/connect。
@@ -4046,6 +3783,40 @@ export function createGateway({ config, lane, store, scheduler, log = () => {} }
   });
 
   // 合并写有 100ms 窗口，退出前必须把它们刷掉，否则最后几个请求的计数会丢
+  const handleProxiesRoutes = createProxyRoutes({
+    sendJson,
+    errorBody,
+    fail,
+    readJson,
+    log,
+    safeStats,
+    config,
+    proxyscrapePool,
+    proxyscrape,
+    proxyShares,
+    maskProxyShare,
+    shareUrlFor,
+    proxyShareStatus,
+    renderProxies,
+    proxyExportFileName,
+    probeProxies,
+    applyProxies,
+    DEFAULT_PROXY_FORMAT,
+    PROXY_FORMATS,
+    publicBase,
+  });
+
+  const handlePoeRoutes = createPoeRoutes({
+    sendJson,
+    errorBody,
+    fail,
+    readJson,
+    log,
+    poePool,
+    poe,
+    PoePool,
+  });
+
   const handleQuickworkRoutes = createQuickworkRoutes({
     sendJson,
     errorBody,

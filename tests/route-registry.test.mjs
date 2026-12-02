@@ -89,6 +89,12 @@ test("已抽出的组确实在模块里", () => {
   assert.ok(byFile.has("quickwork.mjs"), "quickwork 模块不见了");
   assert.ok(byFile.get("quickwork.mjs").some((path) => path.startsWith("/api/admin/quickwork")));
   assert.ok(byFile.get("quickwork.mjs").some((path) => path.startsWith("/quickwork/v1/")));
+
+  assert.ok(byFile.has("poe.mjs"), "poe 模块不见了");
+  assert.ok(byFile.get("poe.mjs").some((path) => path.startsWith("/api/poe/")));
+
+  assert.ok(byFile.has("proxies.mjs"), "proxies 模块不见了");
+  assert.ok(byFile.get("proxies.mjs").some((path) => path.startsWith("/api/admin/proxies")));
 });
 
 test("搬走的路由不再留在 server.mjs", () => {
@@ -98,6 +104,8 @@ test("搬走的路由不再留在 server.mjs", () => {
     "/cleverai/v1/messages",
     "/api/admin/jevai/status",
     "/api/admin/quickwork/status",
+    "/api/admin/proxies/formats",
+    "/api/poe/health",
   ]) {
     assert.ok(!serverPaths.has(path), `${path} 还在 server.mjs 里（搬重了）`);
   }
