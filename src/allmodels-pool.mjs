@@ -13,6 +13,10 @@ import { createHash, randomUUID } from "node:crypto";
 import { mintKey as mintGatewaySecret } from "./keys.mjs";
 import { withFileLock } from "./lock.mjs";
 
+// 并发写同一个池时 5s 不够（两台进程 + 慢盘），锁拿不到就等于丢写。
+// 放宽到 15s；仍然拿不到就抛错，不能静默丢。
+const POOL_LOCK_TIMEOUT_MS = 15_000;
+
 export const POOL_SCHEMA = "dcg.pool/allmodels@1";
 export const POOL_VERSION = 1;
 export const DEFAULT_BASE_URL = "https://dash.allmodels.io";
@@ -329,8 +333,11 @@ export class AllmodelsPool {
       renameSync(tmp, this.path);
       this.writtenAt = Date.now();
       this.writtenHash = createHash("sha1").update(bytes).digest("hex");
-    });
-    if (!locked.ok && locked.reason === "error") throw locked.error;
+    }, { timeoutMs: POOL_LOCK_TIMEOUT_MS });
+    // 锁拿不到必须抛：静默 return 等于把这次 struct 变更丢掉
+    if (!locked.ok) {
+      throw locked.error ?? new Error(`写 allmodels 池时锁被占满（${POOL_LOCK_TIMEOUT_MS}ms）`);
+    }
   }
 }
 

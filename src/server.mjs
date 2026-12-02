@@ -10,6 +10,9 @@ import { randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
 import { spawnSync } from "node:child_process";
 import { dirname, join } from "node:path";
+import { createLimiter } from "./concurrency.mjs";
+import { createJevaiRoutes } from "./routes/jevai.mjs";
+import { escapeLabel, makeHistogram, observe, renderHistogram } from "./metrics.mjs";
 
 import { chatToMessage, messagesToChat, streamAsAnthropic } from "./anthropic.mjs";
 import { extractPresentedKey, hashKey, looksLikeGatewayKey, mintKey } from "./keys.mjs";
@@ -186,45 +189,6 @@ const providerEndpointOverrides = (config) => {
   return parseAliases(process.env.DCG_PROVIDER_ENDPOINTS);
 };
 
-/**
- * 极简直方图：固定 bucket + sum + count。
- *
- * 不用第三方库：Prometheus 只认这几个字段，自己攒够用了。
- * bucket 覆盖 5ms ~ 60s，网关的真实分布主要落在 200ms ~ 30s。
- */
-const LATENCY_BUCKETS_MS = [5, 10, 25, 50, 100, 250, 500, 1000, 2500, 5000, 10_000, 30_000, 60_000];
-
-function makeHistogram() {
-  return { counts: new Array(LATENCY_BUCKETS_MS.length).fill(0), sum: 0, count: 0, overflow: 0 };
-}
-
-function observe(histogram, ms) {
-  histogram.sum += ms;
-  histogram.count += 1;
-  for (let index = 0; index < LATENCY_BUCKETS_MS.length; index++) {
-    if (ms <= LATENCY_BUCKETS_MS[index]) {
-      histogram.counts[index] += 1;
-      return;
-    }
-  }
-  histogram.overflow += 1;
-}
-
-function renderHistogram(name, help, histogram, labels = "") {
-  const rows = [`# HELP ${name} ${help}`, `# TYPE ${name} histogram`];
-  const labelSuffix = labels ? `${labels},` : "";
-  // Prometheus 的 bucket 是累积的：le="10" 要包含 le="5" 的那些
-  let cumulative = 0;
-  for (let index = 0; index < LATENCY_BUCKETS_MS.length; index++) {
-    cumulative += histogram.counts[index];
-    rows.push(`${name}_bucket{${labelSuffix}le="${LATENCY_BUCKETS_MS[index]}"} ${cumulative}`);
-  }
-  rows.push(`${name}_bucket{${labelSuffix}le="+Inf"} ${histogram.count}`);
-  rows.push(`${name}_sum{${labels}} ${(histogram.sum / 1000).toFixed(3)}`);
-  rows.push(`${name}_count{${labels}} ${histogram.count}`);
-  return rows;
-}
-
 export function createGateway({ config, lane, store, scheduler, log = () => {} }) {
   const adminToken = ensureAdminToken(config, log);
   const aliases = parseAliases(process.env.DEEPAI_MODEL_ALIASES);
@@ -236,32 +200,16 @@ export function createGateway({ config, lane, store, scheduler, log = () => {} }
   };
 
   /**
-   * 背压计数。
+   * 背压：上游慢的时候不排队。
    *
-   * 上游慢的时候不排队 —— 排队只会让每个请求都超时，还占着内存。
-   * 直接 429 让客户端自己退避，比闷着强。
+   * 排队只会让每个请求都超时，还占着内存。直接 429 让客户端自己退避。
+   * 实现抽到 concurrency.mjs，那边才有真测试。
    */
-  const inflight = { total: 0, byLine: new Map(), rejections: 0, peak: 0 };
-  const maxConcurrent = Number(config.maxConcurrent ?? 64);
-  const maxConcurrentPerLine = Number(config.maxConcurrentPerLine ?? 16);
-
-  const inflightOf = (lineId) => inflight.byLine.get(lineId) ?? 0;
-
-  /** 尝试占一个并发位。拿不到返回 null。 */
-  const acquireSlot = (lineId) => {
-    if (inflight.total >= maxConcurrent) return null;
-    if (lineId && inflightOf(lineId) >= maxConcurrentPerLine) return null;
-    inflight.total += 1;
-    inflight.peak = Math.max(inflight.peak, inflight.total);
-    if (lineId) inflight.byLine.set(lineId, inflightOf(lineId) + 1);
-    let released = false;
-    return () => {
-      if (released) return;
-      released = true;
-      inflight.total = Math.max(0, inflight.total - 1);
-      if (lineId) inflight.byLine.set(lineId, Math.max(0, inflightOf(lineId) - 1));
-    };
-  };
+  const limiter = createLimiter({
+    maxConcurrent: Number(config.maxConcurrent ?? 64),
+    maxConcurrentPerLine: Number(config.maxConcurrentPerLine ?? 16),
+  });
+  const inflight = limiter.state;
   const latencyFor = (lineId) => {
     if (!latency.byLine.has(lineId)) latency.byLine.set(lineId, makeHistogram());
     return latency.byLine.get(lineId);
@@ -2350,161 +2298,8 @@ export function createGateway({ config, lane, store, scheduler, log = () => {} }
     }
 
     /* --------------------------------------------------------- jevai 号池 */
-    if (path === "/api/admin/jevai/status" && req.method === "GET") {
-      return sendJson(res, 200, { ok: true, ...jevai.status(), relay: jevaiRelay.status() });
-    }
+    if (await handleJevaiRoutes(req, res, path, params)) return;
 
-    if (path === "/api/admin/jevai/register" && req.method === "POST") {
-      let body = {};
-      try {
-        body = await readJson(req);
-      } catch (cause) {
-        return fail(res, cause);
-      }
-      try {
-        return sendJson(res, 202, { ok: true, ...jevai.start(body) });
-      } catch (cause) {
-        return fail(res, cause);
-      }
-    }
-
-    // 每日签到：jev 的免费额度主要靠这个积累（号越多，日额度越高）
-    if (path === "/api/admin/jevai/checkin" && req.method === "POST") {
-      let body = {};
-      try {
-        body = await readJson(req);
-      } catch {
-        body = {};
-      }
-      try {
-        return sendJson(res, 202, { ok: true, ...jevai.checkin(body) });
-      } catch (cause) {
-        return fail(res, cause);
-      }
-    }
-
-    if (path === "/api/admin/jevai/register/stop" && req.method === "POST") {
-      return sendJson(res, 200, { ok: true, ...jevai.stop() });
-    }
-
-    if (path === "/api/admin/jevai/pool" && req.method === "GET") {
-      const limit = Math.min(500, Math.max(1, Number(params.get("limit") ?? 200)));
-      return sendJson(res, 200, {
-        ok: true,
-        schema: jevaiPool.toJSON().schema,
-        baseUrl: jevaiPool.baseUrl,
-        apiBase: jevaiPool.apiBase,
-        stats: safeStats(jevaiPool),
-        accounts: jevaiPool.accounts.slice(-limit).map(maskJevaiAccount),
-      });
-    }
-
-    if (path === "/api/admin/jevai/pool/import" && req.method === "POST") {
-      let body;
-      try {
-        body = await readJson(req);
-      } catch (cause) {
-        return fail(res, cause);
-      }
-      const email = String(body.email ?? "").trim();
-      const apiKey = String(body.apiKey ?? body.api_key ?? "").trim();
-      if (!email || !apiKey) {
-        return sendJson(res, 400, errorBody("需要 email 与 apiKey。", "invalid_request_error", "bad_request"));
-      }
-      const { account, created, gatewayKey } = importJevaiAccount({
-        pool: jevaiPool,
-        store,
-        record: body,
-        mintKey: body.mintKey !== false,
-      });
-      const applied = jevai.apply();
-      log("info", `jevai 入池 ${email}（号池 ${jevaiPool.size}，Key ${jevaiPool.keys().length}）`);
-      return sendJson(res, created ? 201 : 200, {
-        ok: true,
-        created,
-        account: maskJevaiAccount(account),
-        gatewayKey: gatewayKey
-          ? { id: gatewayKey.id, label: gatewayKey.label, prefix: gatewayKey.prefix, plaintext: gatewayKey.plaintext }
-          : null,
-        apply: applied,
-        pool: safeStats(jevaiPool),
-      });
-    }
-
-    if (path === "/api/admin/jevai/pool/export" && (req.method === "POST" || req.method === "GET")) {
-      const format = ["keys", "jsonl", "csv", "pool"].includes(String(params.get("format") ?? ""))
-        ? String(params.get("format"))
-        : "keys";
-      let result;
-      try {
-        result = jevai.export({ format });
-      } catch (cause) {
-        return fail(res, cause);
-      }
-      if (params.get("download") === "1") {
-        const payload = readFileSync(result.file);
-        const name = result.file.split(/[\\/]/).pop() ?? "jevai-keys.txt";
-        res.writeHead(200, {
-          "Content-Type": format === "csv" ? "text/csv; charset=utf-8" : "text/plain; charset=utf-8",
-          "Content-Length": String(payload.length),
-          "Content-Disposition": `attachment; filename="${name}"`,
-          "Cache-Control": "no-store",
-        });
-        return res.end(payload);
-      }
-      return sendJson(res, 200, { ok: true, ...result });
-    }
-
-    if (path === "/api/admin/jevai/keys" && req.method === "GET") {
-      return sendJson(res, 200, {
-        ok: true,
-        apiBase: jevaiPool.apiBase,
-        keys: jevaiPool.accounts.map((account) => ({
-          email: account.email,
-          apiKeyPreview: account.apiKey ? `${account.apiKey.slice(0, 12)}…` : "",
-          emailVerified: account.emailVerified,
-          gatewayKey: account.gatewayKey
-            ? { id: account.gatewayKey.id, label: account.gatewayKey.label, prefix: account.gatewayKey.prefix }
-            : null,
-        })),
-      });
-    }
-
-    // 自动接入其它工具：写 data/keys/jevai.{txt,json}，并回接入信息
-    if (path === "/api/admin/jevai/apply" && req.method === "POST") {
-      try {
-        const applied = jevai.apply();
-        return sendJson(res, 200, {
-          ok: true,
-          ...applied,
-          connect: jevaiRelay.connection(),
-          pool: safeStats(jevaiPool),
-        });
-      } catch (cause) {
-        return fail(res, cause);
-      }
-    }
-
-    if (path === "/api/admin/jevai/connect" && req.method === "GET") {
-      const base = String(config.publicBase ?? "").replace(/\/+$/, "");
-      const usable = store.listKeys().filter((key) => !key.revoked);
-      return sendJson(res, 200, {
-        ok: true,
-        ...jevaiRelay.connection(),
-        gatewayBase: `${base}/jevai/v1`,
-        upstreamBase: jevaiPool.apiBase,
-        gatewayKeyPrefix: usable[0]?.prefix ?? "",
-        gatewayKeys: usable.length,
-      });
-    }
-
-    const jevaiDelete = /^\/api\/admin\/jevai\/pool\/([^/]+)$/.exec(path);
-    if (jevaiDelete && req.method === "DELETE") {
-      if (!jevaiPool.remove(jevaiDelete[1])) {
-        return sendJson(res, 404, errorBody("号池里没有这个账号。", "invalid_request_error", "not_found"));
-      }
-      return sendJson(res, 200, { ok: true, pool: safeStats(jevaiPool) });
-    }
 
     /* ------------------------------------------- 六条 OpenAI 兼容线的管理面 */
     // 一条代码路径服务六条线：/api/admin/<line>/{status,register,register/stop,pool,pool/import,pool/export,keys,apply,connect}
@@ -4066,7 +3861,7 @@ export function createGateway({ config, lane, store, scheduler, log = () => {} }
         return sendJson(res, 401, errorBody("指标需要管理口令。", "authentication_error", "admin_required"));
       }
       const lines = [];
-      const esc = (value) => String(value).replace(/\\/g, "\\\\").replace(/"/g, '\\"');
+
 
       lines.push("# HELP dcg_inflight 当前并发中的上游请求数");
       lines.push("# TYPE dcg_inflight gauge");
@@ -4078,7 +3873,7 @@ export function createGateway({ config, lane, store, scheduler, log = () => {} }
       lines.push("# TYPE dcg_inflight_rejections_total counter");
       lines.push(`dcg_inflight_rejections_total ${inflight.rejections}`);
       for (const [lineId, count] of inflight.byLine) {
-        lines.push(`dcg_line_inflight{line="${esc(lineId)}"} ${count}`);
+        lines.push(`dcg_line_inflight{line="${escapeLabel(lineId)}"} ${count}`);
       }
 
       lines.push(...renderHistogram(
@@ -4092,7 +3887,7 @@ export function createGateway({ config, lane, store, scheduler, log = () => {} }
             "dcg_line_duration_seconds",
             "每条线的请求耗时分布",
             histogram,
-            `line="${esc(lineId)}"`,
+            `line="${escapeLabel(lineId)}"`,
           ),
         );
       }
@@ -4101,28 +3896,28 @@ export function createGateway({ config, lane, store, scheduler, log = () => {} }
       lines.push("# TYPE dcg_line_accounts gauge");
       for (const line of OPENAI_LINES) {
         const stats = safeStats(linePools.get(line.id)) ?? {};
-        lines.push(`dcg_line_accounts{line="${esc(line.id)}"} ${Number(stats.total ?? 0)}`);
+        lines.push(`dcg_line_accounts{line="${escapeLabel(line.id)}"} ${Number(stats.total ?? 0)}`);
       }
 
       lines.push("# HELP dcg_line_keys 每条线可用的 Key 数");
       lines.push("# TYPE dcg_line_keys gauge");
       for (const line of OPENAI_LINES) {
         const stats = safeStats(linePools.get(line.id)) ?? {};
-        lines.push(`dcg_line_keys{line="${esc(line.id)}"} ${Number(stats.keys ?? 0)}`);
+        lines.push(`dcg_line_keys{line="${escapeLabel(line.id)}"} ${Number(stats.keys ?? 0)}`);
       }
 
       lines.push("# HELP dcg_line_requests_total 每条线的累计请求数");
       lines.push("# TYPE dcg_line_requests_total counter");
       for (const line of OPENAI_LINES) {
         const stats = safeStats(linePools.get(line.id)) ?? {};
-        lines.push(`dcg_line_requests_total{line="${esc(line.id)}"} ${Number(stats.requests ?? 0)}`);
+        lines.push(`dcg_line_requests_total{line="${escapeLabel(line.id)}"} ${Number(stats.requests ?? 0)}`);
       }
 
       lines.push("# HELP dcg_line_failures_total 每条线的累计失败数");
       lines.push("# TYPE dcg_line_failures_total counter");
       for (const line of OPENAI_LINES) {
         const stats = safeStats(linePools.get(line.id)) ?? {};
-        lines.push(`dcg_line_failures_total{line="${esc(line.id)}"} ${Number(stats.failures ?? 0)}`);
+        lines.push(`dcg_line_failures_total{line="${escapeLabel(line.id)}"} ${Number(stats.failures ?? 0)}`);
       }
 
       lines.push("# HELP dcg_gateway_keys 网关发出的未吊销 Key 数");
@@ -4346,16 +4141,16 @@ export function createGateway({ config, lane, store, scheduler, log = () => {} }
       req.relayLine = relayLine;
 
       // 背压：拿不到并发位就直接 429，不排队
-      const release = acquireSlot(relayLine.id);
+      const release = limiter.acquire(relayLine.id);
       if (!release) {
-        inflight.rejections += 1;
-        log("warn", `[${req.requestId}] 并发已满，拒绝 ${relayLine.id}（总 ${inflight.total}/${maxConcurrent}）`);
+        limiter.reject();
+        log("warn", `[${req.requestId}] 并发已满，拒绝 ${relayLine.id}（总 ${inflight.total}）`);
         res.setHeader("Retry-After", "2");
         return sendJson(
           res,
           429,
           errorBody(
-            `网关并发已满（${inflight.total}/${maxConcurrent}），稍后重试。`,
+            `网关并发已满（${inflight.total}），稍后重试。`,
             "rate_limit_error",
             "gateway_overloaded",
           ),
@@ -4433,74 +4228,8 @@ export function createGateway({ config, lane, store, scheduler, log = () => {} }
 
     // jev-ai.org 反代面：/jevai/v1/*。上游说 OpenAI 形状（models / systemone …），
     // 所以只换 Authorization + 轮询 + 故障切换；未知端点会翻成人话。
-    if (path === "/jevai" || path.startsWith("/jevai/")) {
-      const upstreamPath = path.slice("/jevai".length) || "/v1/models";
-      if (!upstreamPath.startsWith("/v1/")) {
-        return sendJson(res, 404, errorBody(`No jevai route for ${path}.`, "invalid_request_error", "not_found"));
-      }
-      let body = null;
-      if (req.method !== "GET" && req.method !== "HEAD") {
-        try {
-          body = Buffer.from(await readBody(req));
-        } catch (cause) {
-          return fail(res, cause);
-        }
-      }
-      stats.requests++;
-      let result;
-      try {
-        result = await jevaiRelay.forward(req, upstreamPath, {
-          body,
-          headers: req.headers,
-          signal: (() => {
-            const controller = new AbortController();
-            res.on("close", () => controller.abort());
-            return controller.signal;
-          })(),
-        });
-      } catch (cause) {
-        return fail(res, cause);
-      }
-      const { response, account } = result;
-      if (!response.ok) {
-        const text = await response.text().catch(() => "");
-        const explained = explainUpstreamError(response.status, text);
-        if (explained) {
-          return sendJson(res, response.status, explained, { "X-Jevai-Account": String(account.id) });
-        }
-        return sendJson(res, response.status, errorBody(text.slice(0, 400) || `上游 HTTP ${response.status}`, "upstream_error"), {
-          "X-Jevai-Account": String(account.id),
-        });
-      }
-      const contentType = response.headers.get("content-type") ?? "application/json";
-      if (contentType.includes("text/event-stream")) stats.streams++;
-      res.writeHead(200, {
-        "Content-Type": contentType,
-        "Cache-Control": "no-store",
-        "X-Accel-Buffering": "no",
-        "X-Jevai-Account": String(account.id),
-      });
-      if (!response.body) {
-        return res.end();
-      }
-      try {
-        for await (const chunk of response.body) {
-          if (res.writableEnded) break;
-          if (!res.write(chunk)) {
-            await new Promise((resolve) => {
-              res.once("drain", resolve);
-              res.once("close", resolve);
-            });
-          }
-        }
-      } catch (cause) {
-        log("error", `jevai stream failed: ${cause?.message ?? cause}`);
-        if (!res.writableEnded) res.destroy();
-        return;
-      }
-      if (!res.writableEnded) res.end();
-      return;
-    }
+    if (await handleJevaiRoutes(req, res, path, url.searchParams)) return;
+
 
     // gab.ai 反代面：/gab/v1/*。上游本来就是 OpenAI / Anthropic 形状，直通，
     // 只把 Authorization 换成号池里的 `gab_…` key，并做轮询 + 故障切换。
@@ -4609,6 +4338,27 @@ export function createGateway({ config, lane, store, scheduler, log = () => {} }
   });
 
   // 合并写有 100ms 窗口，退出前必须把它们刷掉，否则最后几个请求的计数会丢
+  // 路由模块：依赖全部注入，模块自己不 import 业务代码
+  const handleJevaiRoutes = createJevaiRoutes({
+    sendJson,
+    errorBody,
+    fail,
+    readJson,
+    readBody,
+    readFileSync,
+    log,
+    safeStats,
+    maskJevaiAccount,
+    importJevaiAccount,
+    explainUpstreamError,
+    store,
+    jevaiPool,
+    jevai,
+    jevaiRelay,
+    config,
+    stats,
+  });
+
   const flushPools = () => {
     let flushed = 0;
     for (const pool of linePools.values()) {

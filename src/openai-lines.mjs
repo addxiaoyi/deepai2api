@@ -8,6 +8,10 @@
 // `:free` / `-free` 模型的**同族回退**。
 import { existsSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
 import { isNewerThan, withFileLock } from "./lock.mjs";
+
+// 并发写同一个池时 5s 不够（两台进程 + 慢盘），锁拿不到就等于丢写。
+// 放宽到 15s；仍然拿不到就抛错，不能静默丢。
+const POOL_LOCK_TIMEOUT_MS = 15_000;
 import { spawn, spawnSync } from "node:child_process";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -428,7 +432,7 @@ export class LinePool {
       }
       this.writtenAt = Date.now();
       wrote = true;
-    });
+    }, { timeoutMs: POOL_LOCK_TIMEOUT_MS });
 
     // 锁被别的进程占满 / 写失败：脏标记留着，下一轮重试
     if (!locked.ok) {

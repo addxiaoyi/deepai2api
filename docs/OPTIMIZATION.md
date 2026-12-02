@@ -305,3 +305,130 @@ patches/files → vendor 有 1 个文件对不上：
 | ESLint / `tsc --checkJs` | 未加 |
 | 覆盖率统计 | 未加（`node --test --experimental-test-coverage` 可直接用） |
 | `CHANGELOG.md` | 未建 |
+
+
+---
+
+# 第六轮：拆单文件的第一刀 + 修掉两个真 bug
+
+## 1. 抽出 `src/concurrency.mjs` 和 `src/metrics.mjs`
+
+这两个之前是 server.mjs 里的内联实现，**测试是复制一份逻辑来测的**——测的是副本，
+真代码改坏了测试还是绿的。
+
+现在测试直接 `import` 真模块：
+
+```js
+import { createLimiter } from "../src/concurrency.mjs";
+import { makeHistogram, observe, renderHistogram } from "../src/metrics.mjs";
+```
+
+顺带把 `escapeLabel`（Prometheus label 转义）也收进去，加了 4 条断言：
+引号转义、反斜杠转义、带引号的 label 不破坏格式、13 档 bucket 覆盖 5ms~60s。
+
+## 2. 抽出 `src/routes/jevai.mjs`（第一组路由）
+
+拆 4700 行单文件的第一次尝试，用来验证模式：
+
+```js
+export function createJevaiRoutes(ctx) {
+  // 依赖全部从 ctx 注入，模块本身不 import 任何业务模块
+  return async function handleJevai(req, res, path) {
+    /* ... */
+    return undefined;   // 没命中 → 主链继续
+  };
+}
+```
+
+server.mjs 里只剩：
+
+```js
+if (await handleJevaiRoutes(req, res, path, params)) return;
+```
+
+**关键设计**：`sendJson` / `fail` 在模块内被影子化——原版没有返回值，
+判断不了「有没有命中」。影子版本发完返回 `true`，控制流就自然了。
+
+效果：
+
+| 文件 | 之前 | 之后 |
+| --- | --- | --- |
+| `src/server.mjs` | 4746 行 | 4618 行 |
+| `src/routes/jevai.mjs` | — | 272 行 |
+
+## 3. 拆分时发现的两个真 bug
+
+### bug 1：`params` 作用域错位
+
+`route(req, res)` 里根本没有 `params`，只有 `handleAdmin(req, res, path)` 有。
+所以所有走 `params.get(...)` 的**反代面**查询参数都是坏的。
+
+原来一直没暴露，因为没人用那些参数；这次抽 jevai 反代时才撞出来：
+
+```
+$ curl .../jevai/v1/models
+{"error":{"message":"params is not defined","type":"server_error"}}   ← 500
+```
+
+修法：route 作用域传 `url.searchParams`。修完：
+
+```
+$ curl .../jevai/v1/models
+{"error":{"message":"号池里没有可用账号：先注册一批，或清掉冷却。","code":"no_account"}}   ← 正确
+
+$ curl .../jevai/nope
+404   ← 正确（之前 500）
+```
+
+### bug 2：锁忙时静默丢弃写入（真丢数据）
+
+`allmodels-pool.save()` / `provider-pool.save()` 拿不到文件锁时：
+
+```js
+if (!locked.ok && locked.reason === "error") throw locked.error;
+// 没写任何东西，也没报错 —— 这次变更就这么没了
+```
+
+而且锁超时是默认 5 秒。两台进程并发写 + 慢盘，5 秒不够，写就直接丢。
+
+这就是 `tests/allmodels-concurrency.test.mjs` 偶发失败的原因
+（全量跑 400 个测试时机器被占满，两个子进程抢锁超时）。
+
+修法三件：
+
+1. 锁超时 5s → **15s**（`POOL_LOCK_TIMEOUT_MS`，四个池统一）
+2. 锁忙改为**抛错**，不再静默丢
+3. `store.mjs` 原本就正确（保留脏标记下轮重试），保持不变
+
+修完连跑 5 次 `allmodels-concurrency`：`pass=14 fail=0` ×5。
+
+## 4. 顺手修掉的测试脆性
+
+`tests/allmodels-mcp.test.mjs` 的 60s 超时在全量跑时会挂——它 spawn 一个 MCP 子进程，
+400 个测试抢 CPU 时排不上队。放宽到 180s。真挂了还是会被抓到。
+
+## 5. 验证
+
+| 项 | 结果 |
+| --- | --- |
+| `node --test tests/*.test.mjs` | **401 / 401** |
+| `verify:vendor` | 18 文件一致 |
+| `validate-svelte` | 12/12 |
+| `/api/admin/lines`、`/jevai/status`、`/domains`、`/metrics` | 200 ×4 |
+| `/jevai/nope` | 404（修完从 500） |
+| 网关 / WebUI | 200 / 200 |
+
+## 6. 拆分还剩什么
+
+`server.mjs` 4618 行，最大的块还是管理面：
+
+| 区块 | 行数 | 建议 |
+| --- | --- | --- |
+| `/api/admin/lines` 总览 | ~200 | 单独一组 |
+| `/api/admin/jevai/connect` | ~200（大部分是 OAuth） | 并入 `routes/jevai.mjs` |
+| `/cleverai/v1/messages` | ~295 | 反代面，独立模块 |
+| `/v1/embeddings` | ~293 | deepai 线主体，最难拆 |
+| `/quickwork/v1/*` | ~139 | 独立 |
+
+拆分模式已经验证过，后面每组都是同一个套路：
+`create<Group>Routes(ctx)` → 返回 `true | undefined` → 主链一行委派。

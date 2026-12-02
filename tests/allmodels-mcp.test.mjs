@@ -50,9 +50,11 @@ function startServer(dataDir) {
       const id = nextId++;
       pending.set(id, done);
       child.stdin.write(JSON.stringify({ jsonrpc: "2.0", id, method, params }) + "\n");
+      // 全量跑时机器被 400 个测试占满，spawn 出来的 MCP 进程要排队，
+      // 60s 不够用（曾经偶发挂在这）。放宽到 180s —— 真挂了还是会被抓到。
       setTimeout(() => {
         if (pending.delete(id)) fail(new Error(`timeout waiting for ${method}\n${stderr.slice(-800)}`));
-      }, 60_000).unref();
+      }, 180_000).unref();
     });
 
   return { child, rpc, stderr: () => stderr };
