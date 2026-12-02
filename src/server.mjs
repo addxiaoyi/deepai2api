@@ -60,6 +60,17 @@ import { readinessReport, readMailConfig, readCaptchaConfig } from "./register-r
 import { LINE_MAIL_POLICY, mailPolicySummary, mailFitsLine } from "./line-mail.mjs";
 import { readSmsConfig, smsBalance, SMS_PROVIDERS } from "./smshub.mjs";
 import {
+  TransfurClient,
+  TransfurError,
+  mergeRemoteDomains,
+  pointMxAt,
+  readDomainPool,
+  readTransfurKey,
+  writeDomainPool,
+  writeTransfurKey,
+  SUFFIX_PRICES,
+} from "./domainhub.mjs";
+import {
   REGISTRAR_IDS,
   REGISTRAR_SPECS,
   maskRegistrarAccount,
@@ -3596,6 +3607,142 @@ export function createGateway({ config, lane, store, scheduler, log = () => {} }
     // ---------------------------------------------------- 邮箱策略（哪条线能用什么）
     if (path === "/api/admin/mailhub/policy" && req.method === "GET") {
       return sendJson(res, 200, { ok: true, ...mailPolicySummary() });
+    }
+
+    // ---------------------------------------------------------- 域名池 domains
+    if (path === "/api/admin/domains" && req.method === "GET") {
+      const pool = readDomainPool(process.cwd());
+      const key = readTransfurKey(process.cwd());
+      return sendJson(res, 200, {
+        ok: true,
+        hasKey: Boolean(key.key),
+        keySource: key.source,
+        suffixes: SUFFIX_PRICES,
+        updatedAt: pool.updatedAt,
+        domains: pool.domains,
+        stats: {
+          total: pool.domains.length,
+          withMx: pool.domains.filter((row) => row.mx).length,
+          assigned: pool.domains.filter((row) => (row.assigned ?? []).length > 0).length,
+          bySuffix: pool.domains.reduce((acc, row) => {
+            const key2 = row.suffix ?? "other";
+            acc[key2] = (acc[key2] ?? 0) + 1;
+            return acc;
+          }, {}),
+        },
+      });
+    }
+
+    if (path === "/api/admin/domains/key" && req.method === "POST") {
+      let body;
+      try {
+        body = await readJson(req);
+      } catch (cause) {
+        return fail(res, cause);
+      }
+      const value = String(body.key ?? "").trim();
+      if (value.length < 8) {
+        return sendJson(res, 400, errorBody("key 看起来不对（太短）。", "invalid_request_error", "bad_key"));
+      }
+      const saved = writeTransfurKey(process.cwd(), value);
+      return sendJson(res, 200, { ok: true, path: saved });
+    }
+
+    if (path === "/api/admin/domains/transfur" && req.method === "GET") {
+      const { key, source } = readTransfurKey(process.cwd());
+      if (!key) return sendJson(res, 200, { ok: false, configured: false, error: "还没配 TransFur API key" });
+      try {
+        const client = new TransfurClient({ key });
+        const me = await client.me();
+        return sendJson(res, 200, {
+          ok: true,
+          configured: true,
+          keySource: source,
+          userId: me.user_id ?? null,
+          balance: me.wallet?.balance ?? null,
+          domains: me.domains ?? null,
+        });
+      } catch (cause) {
+        return sendJson(res, 200, {
+          ok: false,
+          configured: true,
+          error: cause instanceof TransfurError ? `${cause.code}: ${cause.message}` : cause.message,
+        });
+      }
+    }
+
+    if (path === "/api/admin/domains/sync" && req.method === "POST") {
+      const { key } = readTransfurKey(process.cwd());
+      if (!key) return sendJson(res, 400, errorBody("先配 TransFur API key。", "invalid_request_error", "no_key"));
+      try {
+        const client = new TransfurClient({ key });
+        const remote = await client.listDomains();
+        const merged = mergeRemoteDomains(readDomainPool(process.cwd()), remote);
+        const saved = writeDomainPool(process.cwd(), merged);
+        return sendJson(res, 200, {
+          ok: true,
+          fetched: remote.length,
+          total: saved.domains.length,
+          domains: saved.domains,
+        });
+      } catch (cause) {
+        return fail(res, cause);
+      }
+    }
+
+    if (path === "/api/admin/domains/mx" && req.method === "POST") {
+      let body;
+      try {
+        body = await readJson(req);
+      } catch (cause) {
+        return fail(res, cause);
+      }
+      const fqdn = String(body.fqdn ?? "").trim().toLowerCase();
+      const mxHost = String(body.mxHost ?? "").trim();
+      if (!fqdn || !mxHost) {
+        return sendJson(res, 400, errorBody("要 fqdn 和 mxHost。", "invalid_request_error", "missing_field"));
+      }
+      const { key } = readTransfurKey(process.cwd());
+      if (!key) return sendJson(res, 400, errorBody("先配 TransFur API key。", "invalid_request_error", "no_key"));
+      try {
+        const client = new TransfurClient({ key });
+        const result = await pointMxAt(client, fqdn, {
+          mxHost,
+          priority: Number(body.priority ?? 10),
+          spf: String(body.spf ?? ""),
+          replace: body.replace !== false,
+        });
+        // 记到本地池
+        const pool = readDomainPool(process.cwd());
+        const row = pool.domains.find((item) => item.fqdn === fqdn);
+        if (row) {
+          row.mx = { host: result.mxHost, priority: result.priority, at: new Date().toISOString() };
+          writeDomainPool(process.cwd(), pool);
+        }
+        return sendJson(res, 200, { ok: true, ...result });
+      } catch (cause) {
+        return fail(res, cause);
+      }
+    }
+
+    if (path === "/api/admin/domains/assign" && req.method === "POST") {
+      let body;
+      try {
+        body = await readJson(req);
+      } catch (cause) {
+        return fail(res, cause);
+      }
+      const fqdn = String(body.fqdn ?? "").trim().toLowerCase();
+      const line = String(body.line ?? "").trim();
+      if (!fqdn || !line) {
+        return sendJson(res, 400, errorBody("要 fqdn 和 line。", "invalid_request_error", "missing_field"));
+      }
+      const pool = readDomainPool(process.cwd());
+      const row = pool.domains.find((item) => item.fqdn === fqdn);
+      if (!row) return sendJson(res, 404, errorBody(`池里没有 ${fqdn}。`, "invalid_request_error", "not_found"));
+      row.assigned = Array.from(new Set([...(row.assigned ?? []), line]));
+      writeDomainPool(process.cwd(), pool);
+      return sendJson(res, 200, { ok: true, fqdn, assigned: row.assigned });
     }
 
     // ---------------------------------------------------------- 短信通道 smshub

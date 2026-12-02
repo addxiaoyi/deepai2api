@@ -38,20 +38,24 @@ const dryRun = args.includes("--dry-run");
 
 const dataDir = resolve(flag("--data", process.env.DEEPAI_GATEWAY_DATA || "data"));
 const gateway = String(flag("--gateway", process.env.DEEPAI_GATEWAY_URL || "http://127.0.0.1:8787")).replace(/\/+$/, "");
-// token 来源优先级：--token > 环境变量 > data/autopilot.json 的 token > userdata/admin-token
+// token 来源优先级：--token > 环境变量 > data/secrets/autopilot.token > userdata/admin-token
+//
+// 刻意不再从 data/autopilot.json 读：那份文件是配置（会被人看、会进备份），
+// 明文口令不该混在里面。要落盘就放 data/secrets/，那个目录 0600 且被 gitignore。
 function resolveToken() {
   const explicit = String(flag("--token", process.env.DEEPAI_GATEWAY_TOKEN || "")).trim();
   if (explicit) return explicit;
-  try {
-    const config = JSON.parse(readFileSync(join(dataDir, "autopilot.json"), "utf8"));
-    if (config.token) return String(config.token).trim();
-  } catch {
-    /* 没配就算了 */
-  }
-  for (const candidate of [join(dataDir, "userdata", "admin-token"), join(repoRoot, "data", "userdata", "admin-token")]) {
-    if (existsSync(candidate)) {
+
+  for (const candidate of [
+    join(dataDir, "secrets", "autopilot.token"),
+    join(dataDir, "userdata", "admin-token"),
+  ]) {
+    try {
+      if (!existsSync(candidate)) continue;
       const value = readFileSync(candidate, "utf8").trim();
       if (value) return value;
+    } catch {
+      /* 读不了就继续找下一个 */
     }
   }
   return "";

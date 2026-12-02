@@ -624,6 +624,21 @@ def build(config: dict[str, Any] | None = None, *, transport: Any = None) -> Mai
             transport=transport,
         )
 
+    if provider == "transfur":
+        # 延迟 import：避免 transfur.py 反过来 import 本模块时循环
+        from .transfur import TransfurProvider
+
+        domains = cfg.get("domains") or []
+        if isinstance(domains, str):
+            domains = [d.strip() for d in domains.split(",") if d.strip()]
+        return TransfurProvider(
+            domains=domains,
+            pool_path=str(cfg.get("pool_path") or os.environ.get("TRANSFUR_DOMAIN_POOL", "")),
+            inner=cfg.get("inner") or {},
+            require_mx=cfg.get("require_mx", True) is not False,
+            transport=transport,
+        )
+
     if provider in ("duckmail", "mailtm"):
         return DuckMailProvider(
             str(cfg.get("base") or os.environ.get("DUCKMAIL_BASE", "https://api.duckmail.sbs")),

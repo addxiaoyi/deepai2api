@@ -27,17 +27,18 @@ const WEBUI = process.env.WEBUI_URL || "http://127.0.0.1:3000";
 function resolveToken() {
   const fromEnv = String(process.env.DEEPAI_GATEWAY_TOKEN || "").trim();
   if (fromEnv) return fromEnv;
-  try {
-    const config = JSON.parse(readFileSync(join(dataDir, "autopilot.json"), "utf8"));
-    if (config.token) return String(config.token).trim();
-  } catch {
-    /* ignore */
-  }
-  try {
-    const stored = readFileSync(join(dataDir, "userdata", "admin-token"), "utf8").trim();
-    if (stored) return stored;
-  } catch {
-    /* ignore */
+  // 口令落盘位置：data/secrets/autopilot.token（0600），不再放 autopilot.json
+  for (const candidate of [
+    join(dataDir, "secrets", "autopilot.token"),
+    join(dataDir, "userdata", "admin-token"),
+  ]) {
+    try {
+      if (!existsSync(candidate)) continue;
+      const stored = readFileSync(candidate, "utf8").trim();
+      if (stored) return stored;
+    } catch {
+      /* ignore */
+    }
   }
   return "";
 }

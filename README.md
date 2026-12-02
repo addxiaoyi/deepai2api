@@ -1241,6 +1241,7 @@ docs/APPLE-POOL.md     Apple ID（icloud）走同一套 desktop_auth：本地 TO
 docs/ICLOUD-SIGNUP.md  iCloud 注册协议：实测端点、capability 门槛、短信通道（5sim / sms-activate）
 docs/ONEAI-POOL.md      One AI API Key：注册机 + KeyUi 建 Key + /oneai/v1/ 号池
 docs/UNCENSORED-API-POOL.md  uncensoredapi 榜单落地：17 家 provider 实测 + Inferway 注册机
+docs/DOMAIN-POOL.md        TransFur 域名池 + 自有域 catch-all 邮箱
 docs/MANUAL-ASSIST.md      5 个必须人工的步骤怎么简化
 docs/AUTOMATION.md        自动化盘点：已自动/半自动/手动 + autopilot
 docs/MAIL-MATRIX.md        每条线能用什么邮箱（自有域/Gmail/iCloud）+ 占位服务

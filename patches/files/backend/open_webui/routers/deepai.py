@@ -1557,3 +1557,68 @@ async def smshub_config_save(form_data: SmshubConfigForm, user=Depends(get_admin
 async def smshub_balance(user=Depends(get_admin_user)):
     """查短信平台余额。"""
     return await gw("/api/admin/smshub/balance", timeout=40)
+
+
+class DomainKeyForm(BaseModel):
+    key: str = ""
+
+
+class DomainMxForm(BaseModel):
+    fqdn: str = ""
+    mxHost: str = ""
+    priority: int = 10
+    spf: str = ""
+    replace: bool = True
+
+
+class DomainAssignForm(BaseModel):
+    fqdn: str = ""
+    line: str = ""
+
+
+@router.get("/domains")
+async def domains_list(user=Depends(get_admin_user)):
+    """本地域名池（TransFur 同步下来的）。"""
+    return await gw("/api/admin/domains", timeout=30)
+
+
+@router.get("/domains/transfur")
+async def domains_transfur(user=Depends(get_admin_user)):
+    """TransFur 连通性 + 余额。"""
+    return await gw("/api/admin/domains/transfur", timeout=40)
+
+
+@router.post("/domains/key")
+async def domains_save_key(form_data: DomainKeyForm, user=Depends(get_admin_user)):
+    return await gw("/api/admin/domains/key", method="POST", json_body={"key": form_data.key}, timeout=30)
+
+
+@router.post("/domains/sync")
+async def domains_sync(user=Depends(get_admin_user)):
+    return await gw("/api/admin/domains/sync", method="POST", json_body={}, timeout=60)
+
+
+@router.post("/domains/mx")
+async def domains_set_mx(form_data: DomainMxForm, user=Depends(get_admin_user)):
+    return await gw(
+        "/api/admin/domains/mx",
+        method="POST",
+        json_body={
+            "fqdn": form_data.fqdn,
+            "mxHost": form_data.mxHost,
+            "priority": form_data.priority,
+            "spf": form_data.spf,
+            "replace": form_data.replace,
+        },
+        timeout=60,
+    )
+
+
+@router.post("/domains/assign")
+async def domains_assign(form_data: DomainAssignForm, user=Depends(get_admin_user)):
+    return await gw(
+        "/api/admin/domains/assign",
+        method="POST",
+        json_body={"fqdn": form_data.fqdn, "line": form_data.line},
+        timeout=30,
+    )

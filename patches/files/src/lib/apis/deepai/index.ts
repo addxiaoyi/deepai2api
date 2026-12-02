@@ -701,3 +701,21 @@ export const saveSmsConfig = async (
 ) => request(token, '/smshub/config', { method: 'POST', body: JSON.stringify(form) });
 
 export const getSmsBalance = async (token: string = '') => request(token, '/smshub/balance');
+
+export const getDomains = async (token: string = '') => request(token, '/domains');
+
+export const getTransfurStatus = async (token: string = '') => request(token, '/domains/transfur');
+
+export const saveDomainKey = async (token: string = '', key: string) =>
+	request(token, '/domains/key', { method: 'POST', body: JSON.stringify({ key }) });
+
+export const syncDomains = async (token: string = '') =>
+	request(token, '/domains/sync', { method: 'POST', body: JSON.stringify({}) });
+
+export const setDomainMx = async (
+	token: string = '',
+	form: { fqdn: string; mxHost: string; priority?: number; spf?: string; replace?: boolean }
+) => request(token, '/domains/mx', { method: 'POST', body: JSON.stringify(form) });
+
+export const assignDomain = async (token: string = '', form: { fqdn: string; line: string }) =>
+	request(token, '/domains/assign', { method: 'POST', body: JSON.stringify(form) });

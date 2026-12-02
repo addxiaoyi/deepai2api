@@ -23,6 +23,7 @@ from .parse import (  # noqa: F401
     mask,
     strip_html,
 )
+from .transfur import TransfurProvider  # noqa: F401
 from .providers import (  # noqa: F401
     CloudflareProvider,
     DuckMailProvider,
