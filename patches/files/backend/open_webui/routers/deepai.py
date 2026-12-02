@@ -1638,3 +1638,39 @@ async def domains_renew(form_data: DomainRenewForm, user=Depends(get_admin_user)
         json_body={"fqdn": form_data.fqdn, "permanent": form_data.permanent},
         timeout=60,
     )
+
+
+@router.get("/captcha/ohmy")
+async def captcha_ohmy(user=Depends(get_admin_user)):
+    """OhMyCaptcha 本地打码服务状态。"""
+    return await gw("/api/admin/captcha/ohmy", timeout=40)
+
+
+@router.get("/captcha/ohmy/config")
+async def captcha_ohmy_config(user=Depends(get_admin_user)):
+    return await gw("/api/admin/captcha/ohmy/config", timeout=30)
+
+
+@router.post("/captcha/ohmy/config")
+async def captcha_ohmy_save_config(payload: dict, user=Depends(get_admin_user)):
+    return await gw("/api/admin/captcha/ohmy/config", method="POST", json_body=payload, timeout=30)
+
+
+@router.post("/captcha/ohmy/install")
+async def captcha_ohmy_install(user=Depends(get_admin_user)):
+    return await gw("/api/admin/captcha/ohmy/install", method="POST", json_body={}, timeout=60)
+
+
+@router.post("/captcha/ohmy/start")
+async def captcha_ohmy_start(user=Depends(get_admin_user)):
+    return await gw("/api/admin/captcha/ohmy/start", method="POST", json_body={}, timeout=60)
+
+
+@router.post("/captcha/ohmy/stop")
+async def captcha_ohmy_stop(user=Depends(get_admin_user)):
+    return await gw("/api/admin/captcha/ohmy/stop", method="POST", json_body={}, timeout=60)
+
+
+@router.post("/captcha/ohmy/solve")
+async def captcha_ohmy_solve(payload: dict, user=Depends(get_admin_user)):
+    return await gw("/api/admin/captcha/ohmy/solve", method="POST", json_body=payload, timeout=180)

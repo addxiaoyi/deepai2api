@@ -21,6 +21,7 @@ from .kinds import (
     spec,
     validate,
 )
+from .ohmy import OhMyCaptchaProvider
 from .providers import (
     BrowserProvider,
     ExternalProvider,
@@ -35,9 +36,14 @@ __all__ = ["Hub", "default_providers", "solve"]
 
 
 def default_providers(*, log=None, browser_headless: bool = True) -> list[Provider]:
-    """默认顺序：浏览器（免费、同 IP） → 本地 solver → 外部服务 → 手工。"""
+    """默认顺序：浏览器 → 本地 OhMyCaptcha → 本地 solver → 外部服务 → 手工。
+
+    浏览器排第一：不花钱，且 token 与出口 IP 一致（绝大多数站点校验 IP）。
+    OhMyCaptcha 排第二：本机自建、也不花钱，且能处理浏览器过不去的点图题。
+    """
     return [
         BrowserProvider(headless=browser_headless, log=log),
+        OhMyCaptchaProvider(),
         LocalSolverProvider(),
         ExternalProvider(),
         PxProvider(),
@@ -126,7 +132,8 @@ class Hub:
                 }
             )
             if result.ok:
-                if use_cache and self.cache is not None:
+                # 结构化结果（点图题答案）是一次性的，缓存了也没用
+                if use_cache and self.cache is not None and result.token:
                     self.cache.put(kind, params, result.token, ttl=cache_ttl, provider=provider.name)
                 return SolveOutcome(
                     ok=True,

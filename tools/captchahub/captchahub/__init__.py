@@ -38,6 +38,7 @@ from .kinds import (  # noqa: F401
     spec,
     validate,
 )
+from .ohmy import OhMyCaptchaProvider  # noqa: F401
 from .providers import (  # noqa: F401
     BrowserProvider,
     ExternalProvider,
@@ -66,6 +67,7 @@ __all__ = [
     "ManualProvider",
     "NEED_MANUAL",
     "OK",
+    "OhMyCaptchaProvider",
     "PERIMETERX",
     "PROVIDER_FAILED",
     "PROVIDER_UNAVAILABLE",

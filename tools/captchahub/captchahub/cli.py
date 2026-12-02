@@ -18,6 +18,7 @@ from typing import Any
 from .cache import TokenCache
 from .hub import Hub
 from .kinds import describe, mask_token
+from .ohmy import OhMyCaptchaProvider
 from .providers import BrowserProvider, ExternalProvider, LocalSolverProvider, ManualProvider
 
 
@@ -25,6 +26,8 @@ def _providers(args: argparse.Namespace) -> list[Any]:
     rows: list[Any] = []
     if not args.no_browser:
         rows.append(BrowserProvider(headless=not args.headful, log=(lambda m: print(f"  {m}", flush=True))))
+    if not args.no_ohmy:
+        rows.append(OhMyCaptchaProvider(args.ohmy_url or ""))
     if not args.no_local:
         rows.append(LocalSolverProvider(args.solver_url or ""))
     if not args.no_external:
@@ -80,6 +83,13 @@ def build_parser() -> argparse.ArgumentParser:
 
     def provider_flags(p: argparse.ArgumentParser) -> None:
         p.add_argument("--no-browser", action="store_true", help="不用真浏览器")
+        p.add_argument("--no-ohmy", action="store_true", help="不用本地 OhMyCaptcha")
+        p.add_argument(
+            "--ohmy-url",
+            dest="ohmy_url",
+            default=os.environ.get("OHMYCAPTCHA_URL", "http://127.0.0.1:8901"),
+            help="OhMyCaptcha 地址（默认 http://127.0.0.1:8901）",
+        )
         p.add_argument("--no-local", action="store_true", help="不用本地 Turnstile solver")
         p.add_argument("--no-external", action="store_true", help="不用外部打码服务")
         p.add_argument("--headful", action="store_true", help="浏览器有窗口（WAF 更容易过）")

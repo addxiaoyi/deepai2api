@@ -542,6 +542,46 @@ async function probeKeys(config) {
   return { checked: snapshot.body.lines.length, dead };
 }
 
+/**
+ * 打码服务是注册链路的硬依赖：它挂了，所有要验证码的线都注册不了。
+ * 已经装好但没跑就自动拉起来；没装就不管（第一次安装是人工决定的事）。
+ */
+async function ensureOhmyCaptcha(config) {
+  if (config.ohmyAutoStart === false) return { skipped: true };
+
+  let mod;
+  try {
+    mod = await import("../src/ohmycaptcha.mjs");
+  } catch (error) {
+    return { skipped: true, reason: `模块加载失败：${error.message}` };
+  }
+
+  const state = await mod.status(repoRoot);
+  if (state.running) return { running: true, port: state.port };
+  if (!state.installed) return { running: false, reason: "未安装" };
+
+  if (dryRun) {
+    log(`[dry] OhMyCaptcha 没在跑，本应启动（端口 ${state.port}）`);
+    return { running: false, started: false, dry: true };
+  }
+
+  try {
+    mod.start(repoRoot, { log: (message) => log(`[ohmy] ${message}`) });
+    // 给它 12 秒起来（Playwright 要启 4 个浏览器）
+    await new Promise((resolve) => setTimeout(resolve, 12_000));
+    const after = await mod.status(repoRoot);
+    if (after.running) {
+      log(`OhMyCaptcha 已自动拉起（端口 ${after.port}）`);
+      return { running: true, started: true, port: after.port };
+    }
+    await alert(config, "warn", "OhMyCaptcha 启动失败", `端口 ${state.port} 仍不通，看 data/ohmycaptcha.log`);
+    return { running: false, started: false };
+  } catch (error) {
+    await alert(config, "warn", "OhMyCaptcha 启动异常", error.message);
+    return { running: false, error: error.message };
+  }
+}
+
 // ---------------------------------------------------------------- 主循环
 
 function readState() {
@@ -571,6 +611,7 @@ async function tick() {
   round.poolHealth = await probePools(config);
   round.appCheck = await renewAppCheck(config);
   round.domains = await checkDomains(config);
+  round.ohmy = await ensureOhmyCaptcha(config);
   round.pools = await replenish(config);
   round.rotate = rotateLogs(config);
   round.exports = cleanupExports(config);
@@ -594,6 +635,7 @@ async function tick() {
       `，补池 ${round.pools.length}` +
       `，导出清理 ${round.exports.removed ?? 0}` +
       `，缓存清理 ${round.profiles.removed ?? 0}` +
+      `，打码 ${round.ohmy?.running ? "OK" : "停"}` +
       `，data ${round.dataMb}MB`,
   );
   return round;

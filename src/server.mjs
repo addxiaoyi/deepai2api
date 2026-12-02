@@ -16,6 +16,14 @@ import { createCleveraiRoutes } from "./routes/cleverai.mjs";
 import { createQuickworkRoutes } from "./routes/quickwork.mjs";
 import { createPoeRoutes } from "./routes/poe.mjs";
 import { createProxyRoutes } from "./routes/proxies.mjs";
+import {
+  install as ohmyInstall,
+  readConfig as readOhmyConfig,
+  start as ohmyStart,
+  status as ohmyStatus,
+  stop as ohmyStop,
+  writeConfig as writeOhmyConfig,
+} from "./ohmycaptcha.mjs";
 import { escapeLabel, makeHistogram, observe, renderHistogram } from "./metrics.mjs";
 
 import { chatToMessage, messagesToChat, streamAsAnthropic } from "./anthropic.mjs";
@@ -214,6 +222,9 @@ export function createGateway({ config, lane, store, scheduler, log = () => {} }
     maxConcurrentPerLine: Number(config.maxConcurrentPerLine ?? 16),
   });
   const inflight = limiter.state;
+
+  // OhMyCaptcha 安装是几分钟的活，只能后台跑；这里存进度给面板轮询
+  const ohmyJob = { running: false, ok: null, steps: [], startedAt: null, finishedAt: null, error: null };
   const latencyFor = (lineId) => {
     if (!latency.byLine.has(lineId)) latency.byLine.set(lineId, makeHistogram());
     return latency.byLine.get(lineId);
@@ -2340,6 +2351,150 @@ export function createGateway({ config, lane, store, scheduler, log = () => {} }
             return { ...row, readiness, mailPolicy: LINE_MAIL_POLICY[row.id] ?? null };
           }),
       });
+    }
+
+    /* ------------------------------------------------- OhMyCaptcha 本地打码 */
+    if (path === "/api/admin/captcha/ohmy" && req.method === "GET") {
+      try {
+        return sendJson(res, 200, { ok: true, ...(await ohmyStatus(process.cwd())), job: ohmyJob });
+      } catch (cause) {
+        return fail(res, cause);
+      }
+    }
+
+    if (path === "/api/admin/captcha/ohmy/config" && req.method === "GET") {
+      const config = readOhmyConfig(process.cwd());
+      return sendJson(res, 200, {
+        ok: true,
+        config: { ...config, cloudApiKey: config.cloudApiKey ? "***" : "" },
+      });
+    }
+
+    if (path === "/api/admin/captcha/ohmy/config" && req.method === "POST") {
+      let body;
+      try {
+        body = await readJson(req);
+      } catch (cause) {
+        return fail(res, cause);
+      }
+      // 只接受已知字段，别让人往配置里塞任意键
+      const allowed = [
+        "port",
+        "host",
+        "clientKey",
+        "captchaRetries",
+        "captchaTimeout",
+        "browserHeadless",
+        "browserTimeout",
+        "localBaseUrl",
+        "localApiKey",
+        "localModel",
+        "cloudBaseUrl",
+        "cloudApiKey",
+        "cloudModel",
+      ];
+      const patch = {};
+      for (const key of allowed) {
+        if (key in body) patch[key] = body[key];
+      }
+      const saved = writeOhmyConfig(process.cwd(), patch);
+      return sendJson(res, 200, {
+        ok: true,
+        config: { ...saved, cloudApiKey: saved.cloudApiKey ? "***" : "" },
+        note: "改完要重启服务才生效。",
+      });
+    }
+
+    if (path === "/api/admin/captcha/ohmy/install" && req.method === "POST") {
+      // 装依赖要几分钟，不能同步等着把请求挂死：起后台跑，状态靠 GET 轮询
+      if (ohmyJob.running) {
+        return sendJson(res, 409, errorBody("已经在装了。", "invalid_request_error", "busy"));
+      }
+      ohmyJob.running = true;
+      ohmyJob.startedAt = new Date().toISOString();
+      ohmyJob.steps = [];
+      const note = (message) => {
+        ohmyJob.steps.push({ at: new Date().toISOString(), message });
+        log("info", `[ohmy] ${message}`);
+        if (ohmyJob.steps.length > 80) ohmyJob.steps.shift();
+      };
+      setImmediate(() => {
+        try {
+          ohmyInstall(process.cwd(), { log: note });
+          ohmyJob.ok = true;
+        } catch (error) {
+          ohmyJob.ok = false;
+          ohmyJob.error = error.message;
+          note(`失败：${error.message}`);
+        } finally {
+          ohmyJob.running = false;
+          ohmyJob.finishedAt = new Date().toISOString();
+        }
+      });
+      return sendJson(res, 202, { ok: true, accepted: true, note: "安装已开始，轮询 GET 看进度。" });
+    }
+
+    if (path === "/api/admin/captcha/ohmy/start" && req.method === "POST") {
+      try {
+        const result = ohmyStart(process.cwd(), { log: (message) => log("info", `[ohmy] ${message}`) });
+        // 给它 8 秒起来，然后回报真实状态
+        await new Promise((resolve) => setTimeout(resolve, 8000));
+        const probe = await ohmyStatus(process.cwd());
+        return sendJson(res, 200, { ok: probe.running, ...result, status: probe });
+      } catch (cause) {
+        return fail(res, cause);
+      }
+    }
+
+    if (path === "/api/admin/captcha/ohmy/stop" && req.method === "POST") {
+      try {
+        const result = ohmyStop(process.cwd());
+        await new Promise((resolve) => setTimeout(resolve, 800));
+        const probe = await ohmyStatus(process.cwd());
+        return sendJson(res, 200, { ok: true, stop: result, status: probe });
+      } catch (cause) {
+        return fail(res, cause);
+      }
+    }
+
+    if (path === "/api/admin/captcha/ohmy/solve" && req.method === "POST") {
+      let body;
+      try {
+        body = await readJson(req);
+      } catch (cause) {
+        return fail(res, cause);
+      }
+      const config = readOhmyConfig(process.cwd());
+      const base = `http://${config.host === "0.0.0.0" ? "127.0.0.1" : config.host}:${config.port}`;
+      try {
+        const created = await fetch(`${base}/createTask`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ clientKey: config.clientKey, task: body.task ?? body }),
+          signal: AbortSignal.timeout(20_000),
+        });
+        const createdBody = await created.json().catch(() => ({}));
+        if (!createdBody.taskId) {
+          return sendJson(res, 200, { ok: false, stage: "createTask", status: created.status, response: createdBody });
+        }
+        const deadline = Date.now() + Math.min(120_000, Number(body.timeout ?? 60) * 1000);
+        while (Date.now() < deadline) {
+          await new Promise((resolve) => setTimeout(resolve, 1500));
+          const polled = await fetch(`${base}/getTaskResult`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ clientKey: config.clientKey, taskId: createdBody.taskId }),
+            signal: AbortSignal.timeout(20_000),
+          });
+          const data = await polled.json().catch(() => ({}));
+          if (String(data.status).toLowerCase() === "ready" || data.errorId) {
+            return sendJson(res, 200, { ok: !data.errorId, taskId: createdBody.taskId, response: data });
+          }
+        }
+        return sendJson(res, 200, { ok: false, stage: "timeout", taskId: createdBody.taskId });
+      } catch (cause) {
+        return fail(res, cause);
+      }
     }
 
     /* --------------------------------------------------- Turnstile 求解器 */

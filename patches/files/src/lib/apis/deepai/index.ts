@@ -722,3 +722,22 @@ export const assignDomain = async (token: string = '', form: { fqdn: string; lin
 
 export const renewDomain = async (token: string = '', form: { fqdn: string; permanent?: boolean }) =>
 	request(token, '/domains/renew', { method: 'POST', body: JSON.stringify(form) });
+
+export const getOhmy = async (token: string = '') => request(token, '/captcha/ohmy');
+
+export const installOhmy = async (token: string = '') =>
+	request(token, '/captcha/ohmy/install', { method: 'POST', body: JSON.stringify({}) });
+
+export const startOhmy = async (token: string = '') =>
+	request(token, '/captcha/ohmy/start', { method: 'POST', body: JSON.stringify({}) });
+
+export const stopOhmy = async (token: string = '') =>
+	request(token, '/captcha/ohmy/stop', { method: 'POST', body: JSON.stringify({}) });
+
+export const solveOhmy = async (token: string = '', task: any) =>
+	request(token, '/captcha/ohmy/solve', { method: 'POST', body: JSON.stringify({ task }) });
+
+export const getOhmyConfig = async (token: string = '') => request(token, '/captcha/ohmy/config');
+
+export const saveOhmyConfig = async (token: string = '', patch: any) =>
+	request(token, '/captcha/ohmy/config', { method: 'POST', body: JSON.stringify(patch) });

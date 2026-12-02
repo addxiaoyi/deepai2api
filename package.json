@@ -116,7 +116,9 @@
     "verify:vendor": "node scripts/verify-vendor.mjs",
     "test:observability": "node --test tests/backpressure.test.mjs tests/log-format.test.mjs tests/metrics-histogram.test.mjs",
     "test:coverage": "node --test --experimental-test-coverage tests/*.test.mjs",
-    "test:routes": "node --test tests/route-registry.test.mjs"
+    "test:routes": "node --test tests/route-registry.test.mjs",
+    "ohmy": "node scripts/ohmy.mjs",
+    "test:ohmy": "node --test tests/ohmycaptcha.test.mjs && python -m pytest tools/captchahub/tests/test_ohmy.py -q"
   },
   "engines": {
     "node": ">=20"

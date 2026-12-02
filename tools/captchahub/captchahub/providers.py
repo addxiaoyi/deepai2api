@@ -41,10 +41,13 @@ class ProviderResult:
     status: str = OK
     detail: Any = None
     seconds: float = 0.0
+    # 点图题 / 图片识别没有 token，但有结构化答案（objects / text）。
+    # 这类结果也算成功，只是不能进 token 缓存。
+    structured: bool = False
 
     @property
     def ok(self) -> bool:
-        return bool(self.token) and self.status == OK
+        return (bool(self.token) or self.structured) and self.status == OK
 
 
 class Provider:
