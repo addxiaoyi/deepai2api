@@ -3725,6 +3725,42 @@ export function createGateway({ config, lane, store, scheduler, log = () => {} }
       }
     }
 
+    if (path === "/api/admin/domains/renew" && req.method === "POST") {
+      let body;
+      try {
+        body = await readJson(req);
+      } catch (cause) {
+        return fail(res, cause);
+      }
+      const fqdn = String(body.fqdn ?? "").trim().toLowerCase();
+      const permanent = body.permanent === true;
+      if (!fqdn) return sendJson(res, 400, errorBody("要 fqdn。", "invalid_request_error", "missing_field"));
+
+      const { key } = readTransfurKey(process.cwd());
+      if (!key) return sendJson(res, 400, errorBody("先配 TransFur API key。", "invalid_request_error", "no_key"));
+      try {
+        const client = new TransfurClient({ key });
+        const result = permanent ? await client.makePermanent(fqdn) : await client.renew(fqdn);
+        // 续完立刻拉一次，把新的 expiresAt 落到本地池
+        try {
+          const fresh = await client.getDomain(fqdn);
+          const pool = readDomainPool(process.cwd());
+          const row = pool.domains.find((item) => item.fqdn === fqdn);
+          if (row) {
+            row.expiresAt = fresh.expires_at ?? row.expiresAt;
+            row.permanent = fresh.is_permanent === true;
+            row.renewedAt = new Date().toISOString();
+            writeDomainPool(process.cwd(), pool);
+          }
+        } catch {
+          /* 刷新失败不影响续期结果 */
+        }
+        return sendJson(res, 200, { ok: true, fqdn, permanent, result });
+      } catch (cause) {
+        return fail(res, cause);
+      }
+    }
+
     if (path === "/api/admin/domains/assign" && req.method === "POST") {
       let body;
       try {

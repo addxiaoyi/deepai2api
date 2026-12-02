@@ -25,7 +25,7 @@
 // 轮转调的是 scripts/log-rotate.py。
 
 import { spawnSync } from "node:child_process";
-import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, statSync, unlinkSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -77,6 +77,10 @@ const DEFAULTS = {
   appCheck: true,          // Clever AI 的 App Check 过期后全线 403，自动续
   exportRetentionDays: 14, // data/exports 里超过这个天数的导出删掉
   unhealthyAlertRatio: 0.8,// 一条线超过这个比例不健康就告警
+  browserProfileCacheDays: 3, // 浏览器 profile 里缓存超过这个天数就清（不动 cookie/session）
+  dataWarnMb: 2048,        // data/ 超过这个体积告警
+  domainRenewDays: 30,     // 域名剩余天数低于这个就尝试续期
+  probeKeys: false,        // 定时打每条线的 /v1/models 验证 Key 还有效（会消耗额度）
 };
 
 function loadConfig() {
@@ -318,6 +322,226 @@ function cleanupExports(config) {
   return { removed, freed };
 }
 
+/** 浏览器 profile 里这些目录是纯缓存，删了不影响登录态。 */
+const PROFILE_CACHE_DIRS = [
+  "cache2",
+  "startupCache",
+  "shader-cache",
+  "gmp-widevinecdm",
+  "gmp-gmpopenh264",
+  "storage/default/cache",
+  "storage/temporary",
+  "storage/permanent/ce-cache",
+  // 注意：storage/default 下那 34MB 是 moz-extension 的 IndexedDB，
+  // 存的是扩展自己的状态（配置、已过的验证码）。删了扩展要重新配，所以不碰。
+  "crashes",
+  "minidumps",
+];
+
+/** 这些必须留着，删了会掉登录态。 */
+const PROFILE_KEEP = new Set([
+  "cookies.sqlite",
+  "cookies.sqlite-wal",
+  "logins.json",
+  "key4.db",
+  "cert9.db",
+  "prefs.js",
+  "sessionstore.jsonlz4",
+]);
+
+function dirSize(path) {
+  let total = 0;
+  let stack = [path];
+  while (stack.length) {
+    const current = stack.pop();
+    let entries;
+    try {
+      entries = readdirSync(current, { withFileTypes: true });
+    } catch {
+      continue;
+    }
+    for (const entry of entries) {
+      const child = join(current, entry.name);
+      if (entry.isDirectory()) stack.push(child);
+      else {
+        try {
+          total += statSync(child).size;
+        } catch {
+          /* 单个文件读不到就跳过 */
+        }
+      }
+    }
+  }
+  return total;
+}
+
+function rmTree(path) {
+  try {
+    rmSync(path, { recursive: true, force: true });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * 清浏览器 profile 的缓存目录。
+ *
+ * data/aws/profile 有 115MB，其中 cache2 + storage + startupCache +
+ * gmp-widevinecdm 占 100MB —— 全是 Firefox 的缓存和 DRM 模块。
+ * 注册跑完后这些没有任何价值，但不清就一直堆。
+ */
+function cleanupBrowserProfiles(config) {
+  const days = Number(config.browserProfileCacheDays ?? 0);
+  const root = join(dataDir);
+  if (!existsSync(root)) return { skipped: true, reason: "no-data" };
+
+  let freed = 0;
+  let removed = 0;
+  const touched = [];
+
+  for (const name of readdirSync(root)) {
+    const profile = join(root, name, "profile");
+    if (!existsSync(profile)) continue;
+
+    for (const rel of PROFILE_CACHE_DIRS) {
+      const target = join(profile, rel);
+      if (!existsSync(target)) continue;
+      const size = dirSize(target);
+      if (size === 0) continue;
+
+      // 按天算过期：缓存目录的 mtime 太老才清，避免正在跑的注册被打断
+      if (days > 0) {
+        try {
+          const ageDays = (Date.now() - statSync(target).mtimeMs) / 86_400_000;
+          if (ageDays < days) continue;
+        } catch {
+          continue;
+        }
+      }
+
+      if (dryRun) {
+        log(`[dry] 会清 ${name}/profile/${rel}（${(size / 1024 / 1024).toFixed(1)}MB）`);
+        freed += size;
+        removed += 1;
+        continue;
+      }
+      if (rmTree(target)) {
+        freed += size;
+        removed += 1;
+        touched.push(`${name}/${rel}`);
+      }
+    }
+  }
+
+  if (removed) log(`清理浏览器缓存 ${removed} 个目录，释放 ${(freed / 1024 / 1024).toFixed(1)}MB`);
+  return { removed, freed, touched };
+}
+
+/** data/ 总体积。 */
+function dataSize() {
+  return dirSize(dataDir);
+}
+
+/**
+ * 域名巡检。
+ *
+ * 两条硬规则：
+ *   1. TransFur 域名注册后 7 天内必须有 DNS 记录，否则被删
+ *   2. 到期前 90 天到到期后 30 天之间才能续期
+ *
+ * 所以这里做两件事：快到期就续，没有 DNS 记录就告警。
+ */
+async function checkDomains(config) {
+  const poolPath = join(dataDir, "domains.json");
+  if (!existsSync(poolPath)) return { skipped: true, reason: "no-pool" };
+
+  let pool;
+  try {
+    pool = JSON.parse(readFileSync(poolPath, "utf8"));
+  } catch {
+    return { skipped: true, reason: "bad-pool" };
+  }
+  const domains = Array.isArray(pool.domains) ? pool.domains : [];
+  if (!domains.length) return { total: 0 };
+
+  const renewDays = Number(config.domainRenewDays ?? 0);
+  const now = Date.now();
+  const result = { total: domains.length, expiring: [], renewed: [], noDns: [], noMx: [] };
+
+  for (const row of domains) {
+    if (!row.mx) result.noMx.push(row.fqdn);
+
+    // 7 天规则：从 syncedAt 算，没有 DNS 记录就提醒
+    if (!row.mx && row.syncedAt) {
+      const ageDays = (now - Date.parse(row.syncedAt)) / 86_400_000;
+      if (ageDays > 6) result.noDns.push(row.fqdn);
+    }
+
+    if (!row.expiresAt || row.permanent) continue;
+    const daysLeft = (Date.parse(row.expiresAt) - now) / 86_400_000;
+    if (!(daysLeft < renewDays)) continue;
+
+    result.expiring.push({ fqdn: row.fqdn, daysLeft: Math.round(daysLeft) });
+
+    if (dryRun) {
+      log(`[dry] ${row.fqdn} 还剩 ${Math.round(daysLeft)} 天，本应续期`);
+      continue;
+    }
+    if (daysLeft < -30) {
+      await alert(config, "warn", "域名已过期无法续期", `${row.fqdn} 过期 ${Math.abs(Math.round(daysLeft))} 天`);
+      continue;
+    }
+    const renewed = await api(`/api/admin/domains/renew`, { method: "POST", body: { fqdn: row.fqdn } });
+    if (renewed.status === 200) {
+      result.renewed.push(row.fqdn);
+      log(`域名 ${row.fqdn} 已续期`);
+    } else {
+      await alert(config, "warn", "域名续期失败", `${row.fqdn}：HTTP ${renewed.status}`);
+    }
+  }
+
+  if (result.noDns.length) {
+    await alert(config, "warn", "域名 7 天内没有 DNS 记录，会被删除", result.noDns.join(", "));
+  }
+  return result;
+}
+
+/**
+ * Key 有效性探测。
+ *
+ * 只打 /v1/models（不消耗额度），拿 401/403 说明 Key 挂了。
+ * 默认关闭：有些线的 /v1/models 也会计费。
+ */
+async function probeKeys(config) {
+  if (config.probeKeys !== true) return { skipped: true };
+
+  const snapshot = await api("/api/admin/lines");
+  if (snapshot.status !== 200) return { skipped: true, reason: "no-lines" };
+
+  const dead = [];
+  for (const line of snapshot.body.lines) {
+    const total = Number(line.stats?.total ?? 0);
+    if (total === 0) continue;
+    // relayPrefix 形如 "/agnes/v1/"，拼成 /agnes/v1/models 打一次
+    const prefix = String(line.relayPrefix ?? `/${line.id}/v1/`).replace(/\/+$/, "");
+    const probe = await api(`${prefix}/models`);
+    if (probe.status === 401 || probe.status === 403) {
+      dead.push({ line: line.id, status: probe.status });
+    }
+  }
+
+  if (dead.length) {
+    await alert(
+      config,
+      "warn",
+      "Key 失效",
+      dead.map((item) => `${item.line}(${item.status})`).join(", "),
+    );
+  }
+  return { checked: snapshot.body.lines.length, dead };
+}
+
 // ---------------------------------------------------------------- 主循环
 
 function readState() {
@@ -346,15 +570,32 @@ async function tick() {
   round.health = await checkHealth(config);
   round.poolHealth = await probePools(config);
   round.appCheck = await renewAppCheck(config);
+  round.domains = await checkDomains(config);
   round.pools = await replenish(config);
   round.rotate = rotateLogs(config);
   round.exports = cleanupExports(config);
+  round.profiles = cleanupBrowserProfiles(config);
   round.backup = maybeBackup(config, state);
+
+  // data/ 体积告警：aws profile 曾经涨到 115MB，没上限会一直长
+  const total = dataSize();
+  round.dataMb = Math.round((total / 1024 / 1024) * 10) / 10;
+  const warnMb = Number(config.dataWarnMb ?? 0);
+  if (warnMb > 0 && round.dataMb > warnMb) {
+    await alert(config, "warn", "data/ 体积超阈值", `${round.dataMb}MB > ${warnMb}MB`);
+  }
 
   state.lastRound = round;
   state.rounds = (state.rounds ?? 0) + 1;
   writeState(state);
-  log(`一轮结束：健康 ${round.health.filter((item) => item.ok).length}/${round.health.length}，池异常 ${round.poolHealth.length}，补池动作 ${round.pools.length}，导出清理 ${round.exports.removed ?? 0}`);
+  log(
+    `一轮结束：健康 ${round.health.filter((item) => item.ok).length}/${round.health.length}` +
+      `，池异常 ${round.poolHealth.length}` +
+      `，补池 ${round.pools.length}` +
+      `，导出清理 ${round.exports.removed ?? 0}` +
+      `，缓存清理 ${round.profiles.removed ?? 0}` +
+      `，data ${round.dataMb}MB`,
+  );
   return round;
 }
 

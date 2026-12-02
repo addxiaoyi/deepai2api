@@ -719,3 +719,6 @@ export const setDomainMx = async (
 
 export const assignDomain = async (token: string = '', form: { fqdn: string; line: string }) =>
 	request(token, '/domains/assign', { method: 'POST', body: JSON.stringify(form) });
+
+export const renewDomain = async (token: string = '', form: { fqdn: string; permanent?: boolean }) =>
+	request(token, '/domains/renew', { method: 'POST', body: JSON.stringify(form) });

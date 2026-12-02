@@ -264,3 +264,155 @@ $ node scripts/watchdog.mjs
 2026-12-01T14:36:40.244Z 网关正常
 2026-12-01T14:36:42.288Z WebUI 正常
 ```
+
+
+---
+
+# 第四轮：新增 4 个巡检步骤
+
+上一轮的 autopilot 只管"服务活着、池子够不够"。这一轮补的是
+**"不做也不会立刻炸，但迟早炸"** 的那几类。
+
+## 现在一共 11 件事（每 15 分钟）
+
+| # | 步骤 | 触发条件 | 干了什么 |
+| --- | --- | --- | --- |
+| 1 | 探活 | 始终 | `/healthz` `/readyz` 不通 → 告警 |
+| 2 | 池健康 | 始终 | `unhealthy+cooling / total ≥ 80%` → 告警 |
+| 3 | App Check 续期 | Clever AI 过期 | 自动 POST `/api/admin/cleverai/appcheck` |
+| 4 | **域名巡检**（新） | 剩余天数 < 30 | 自动续期；7 天没 DNS 记录 → 告警 |
+| 5 | 自动补池 | 账号数 < `min` 且前置就绪 | 起一轮注册 |
+| 6 | 日志轮转 | `out/*.log` 超阈值 | copy + truncate |
+| 7 | 导出清理 | 超 14 天 | 删 `data/exports/*` |
+| 8 | **浏览器缓存清理**（新） | 缓存目录 mtime > 3 天 | 删 Firefox 缓存，**保留 cookie/证书** |
+| 9 | 每日备份 | 每天 4 点后首次 | 快照 + 留 10 份 |
+| 10 | **data 体积告警**（新） | `data/` > 2048MB | 告警 |
+| 11 | **Key 有效性探测**（新，默认关） | `probeKeys: true` | 打 `/v1/models`，401/403 → 告警 |
+
+## 新步骤 1：浏览器 profile 缓存清理
+
+`data/aws/profile` 原本 115.6MB，构成：
+
+| 目录 | 大小 | 是什么 | 能删吗 |
+| --- | --- | --- | --- |
+| `cache2` | 25.2 MB | HTTP 缓存 | ✅ |
+| `gmp-widevinecdm` | 21.6 MB | DRM 模块 | ✅ 会重新下载 |
+| `startupCache` | 19.4 MB | 启动缓存 | ✅ |
+| `storage/default` | 34.1 MB | **扩展的 IndexedDB** | ❌ 删了扩展要重配 |
+| `gmp-gmpopenh264` | 1.1 MB | H.264 解码器 | ✅ |
+| `shader-cache` | 0.3 MB | 显卡着色器缓存 | ✅ |
+
+清理清单（**只删这些**）：
+
+```
+cache2 / startupCache / shader-cache / gmp-widevinecdm / gmp-gmpopenh264
+storage/default/cache / storage/temporary / storage/permanent/ce-cache
+crashes / minidumps
+```
+
+明确**保留**：`cookies.sqlite`、`key4.db`、`cert9.db`、`prefs.js`、`storage/default`（扩展状态）。
+
+实测：
+
+```
+清理浏览器缓存 5 个目录，释放 67.7MB
+data 118MB → 50.3MB
+cookies.sqlite : 512KB ✓
+key4.db : 288KB ✓
+cert9.db : 224KB ✓
+prefs.js : 9.9KB ✓
+```
+
+第二轮跑 `缓存清理 0` —— 幂等。
+
+## 新步骤 2：域名巡检
+
+TransFur 的两条硬规则：
+
+1. **注册后 7 天内必须有 DNS 记录**，否则域名被删
+2. 到期前 90 天到到期后 30 天之间才能续期
+
+所以 autopilot 做两件事：
+
+- 剩余天数 < `domainRenewDays`（默认 30）→ 自动 `POST /api/admin/domains/renew`
+- 有域名但 `mx` 为空且 `syncedAt` 超过 6 天 → 告警"会被删"
+
+续期成功后立刻重新拉一次域名详情，把新的 `expiresAt` 写回 `data/domains.json`。
+
+新增端点 `POST /api/admin/domains/renew`：
+
+```json
+{ "fqdn": "fox.xwx.me", "permanent": false }
+```
+
+## 新步骤 3：data 体积告警
+
+`dataWarnMb` 默认 2048。超了就告警，不自动删（删什么该由人决定）。
+
+实测当前 50.3MB。
+
+## 新步骤 4：Key 有效性探测（默认关）
+
+`probeKeys: true` 时才跑。逐条线打 `<relayPrefix>/models`：
+
+- 200 → 正常
+- 401/403 → Key 挂了 → 告警
+
+**为什么默认关**：有些线的 `/v1/models` 也计费，而且 21 条线每 15 分钟打一轮
+就是每天 2016 次请求。要开就明确开。
+
+## 配置全貌
+
+```json
+{
+  "intervalSec": 900,
+  "webhook": "",
+  "pools": {},
+  "backupHour": 4,
+  "logRotateMb": 10,
+  "backupKeep": 10,
+  "appCheck": true,
+  "exportRetentionDays": 14,
+  "unhealthyAlertRatio": 0.8,
+  "browserProfileCacheDays": 3,
+  "dataWarnMb": 2048,
+  "domainRenewDays": 30,
+  "probeKeys": false
+}
+```
+
+口令**不在这个文件里**了 —— 放 `data/secrets/autopilot.token`（0600）或环境变量。
+
+## 实测一轮
+
+```
+清理浏览器缓存 5 个目录，释放 67.7MB
+一轮结束：健康 2/2，池异常 0，补池 0，导出清理 0，缓存清理 5，data 50.3MB
+```
+
+`GET /api/admin/autopilot`：
+
+```json
+{
+  "rounds": 57,
+  "lastRound": {
+    "health": [...2 项...],
+    "poolHealth": [],
+    "profiles": { "removed": 0 },
+    "dataMb": 50.3,
+    "domains": { "skipped": true, "reason": "no-pool" }
+  }
+}
+```
+
+## 回归测试
+
+`tests/profile-cleanup.test.mjs`（5 条）：
+
+- 缓存目录在清单里
+- **登录态相关目录不在清单里**（`storage/default`、`security_state`）
+- 只清缓存，cookie/证书/扩展 IndexedDB 原地不动
+- 没有 profile 的线不报错
+- cookie 内容清理后仍可读
+
+最后一条是防"清完 cookie 变空文件"这种低级错误。

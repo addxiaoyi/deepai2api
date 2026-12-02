@@ -1622,3 +1622,19 @@ async def domains_assign(form_data: DomainAssignForm, user=Depends(get_admin_use
         json_body={"fqdn": form_data.fqdn, "line": form_data.line},
         timeout=30,
     )
+
+
+class DomainRenewForm(BaseModel):
+    fqdn: str = ""
+    permanent: bool = False
+
+
+@router.post("/domains/renew")
+async def domains_renew(form_data: DomainRenewForm, user=Depends(get_admin_user)):
+    """续期域名（花盒子）。permanent=True 时转永久。"""
+    return await gw(
+        "/api/admin/domains/renew",
+        method="POST",
+        json_body={"fqdn": form_data.fqdn, "permanent": form_data.permanent},
+        timeout=60,
+    )
