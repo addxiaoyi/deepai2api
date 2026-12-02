@@ -6,7 +6,8 @@
 // 与 jev-ai 那条线的差别：这里假设上游是**纯 OpenAI 形状**（部分还带 Anthropic），
 // 所以反代不需要 shape 转换，只需要换 Key、轮询、故障切换，以及对聚合站做
 // `:free` / `-free` 模型的**同族回退**。
-import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
+import { isNewerThan, withFileLock } from "./lock.mjs";
 import { spawn, spawnSync } from "node:child_process";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -20,6 +21,18 @@ const repoRoot = resolve(here, "..");
 const COOLDOWN_AUTH_MS = 10 * 60 * 1000;
 const COOLDOWN_RATE_MS = 60 * 1000;
 const ANONYMOUS_ID = "__anonymous__";
+
+/**
+ * 写盘合并窗口。
+ *
+ * `recordResult()` 是每次请求都会调的，而每次 `save()` 都是
+ * writeFileSync + renameSync（同步阻塞）。实测 100 个号时单次 2.7ms，
+ * 单进程上限被压到约 377 请求/秒。
+ *
+ * 统计类字段（requests / failures / lastUsedAt / cooldownUntil）晚 100ms
+ * 落盘没有影响：进程崩了最多丢 100ms 的计数。结构性变更（增删号）仍然立即写。
+ */
+const FLUSH_DELAY_MS = 100;
 
 const RETRYABLE = new Set([401, 403, 408, 425, 429, 500, 502, 503, 504]);
 const MAX_LINES = 200;
@@ -54,17 +67,71 @@ export function defineLine(desc) {
 
 /* ------------------------------------------------------------------ 号池 */
 
+/**
+ * 合并两份号池：本地内存 vs 磁盘快照。
+ *
+ * 规则和 `provider-pool.mergePoolAccounts` 一致，只是字段换成号池这套：
+ *   · 磁盘上没有的 id：保留本地（可能是本进程刚加的）
+ *   · 两边都有：updatedAt 新的赢，但计数取 max（不能因为合并把统计抹小）
+ *   · deletedIds 里的：删掉（跨进程删除靠这个传播）
+ *   · 同一个 apiKey/email 出现两次：新的赢
+ */
+export function mergeLineAccounts(localAccounts, diskAccounts, deletedIds = new Set()) {
+  const byId = new Map();
+  for (const account of diskAccounts) byId.set(account.id, account);
+
+  for (const account of localAccounts) {
+    const other = byId.get(account.id);
+    if (!other) {
+      byId.set(account.id, account);
+      continue;
+    }
+    const newer = (account.updatedAt ?? "") >= (other.updatedAt ?? "") ? account : other;
+    byId.set(account.id, {
+      ...other,
+      ...newer,
+      id: account.id,
+      createdAt: other.createdAt ?? account.createdAt,
+      requests: Math.max(account.requests ?? 0, other.requests ?? 0),
+      failures: Math.max(account.failures ?? 0, other.failures ?? 0),
+      cooldownUntil: Math.max(account.cooldownUntil ?? 0, other.cooldownUntil ?? 0),
+      healthy: newer.healthy !== false,
+      gatewayKey: account.gatewayKey ?? other.gatewayKey ?? null,
+    });
+  }
+  for (const id of deletedIds) byId.delete(id);
+
+  const seen = new Map();
+  for (const account of byId.values()) {
+    const key = account.apiKey || account.email;
+    const existing = seen.get(key);
+    if (!existing) {
+      seen.set(key, account);
+      continue;
+    }
+    const winner = (account.updatedAt ?? "") >= (existing.updatedAt ?? "") ? account : existing;
+    seen.set(key, winner);
+  }
+  return [...seen.values()];
+}
+
 export class LinePool {
   /**
    * @param {object} line defineLine(...) 的结果
    * @param {string} path 池文件路径（`<dataDir>/<id>-pool.json`）
    */
-  constructor(line, path, { log = () => {} } = {}) {
+  constructor(line, path, { log = () => {}, flushDelayMs = FLUSH_DELAY_MS } = {}) {
     this.line = line;
     this.path = resolve(path);
     this.log = log;
     this.state = this.#load();
     this.cursor = 0;
+    this.flushDelayMs = Math.max(0, Number(flushDelayMs) || 0);
+    this.pending = null;
+    this.dirty = false;
+    // 跨进程合并用：上次写盘时间 + 本进程删掉的 id
+    this.writtenAt = 0;
+    this.deletedIds = new Set();
   }
 
   static at(line, dataDir, options) {
@@ -185,7 +252,7 @@ export class LinePool {
         gatewayKey: existing.gatewayKey ?? incoming.gatewayKey ?? null,
         updatedAt: now,
       });
-      this.save();
+      this.save({ immediate: true });
       return { account: existing, created: false };
     }
     const created = {
@@ -201,7 +268,7 @@ export class LinePool {
       gatewayKey: incoming.gatewayKey ?? null,
     };
     this.state.accounts.push(created);
-    this.save();
+    this.save({ immediate: true });
     return { account: created, created: true };
   }
 
@@ -209,7 +276,7 @@ export class LinePool {
     const account = this.getAccount(id);
     if (!account) return null;
     Object.assign(account, patch, { updatedAt: new Date().toISOString() });
-    this.save();
+    this.save({ immediate: true });
     return account;
   }
 
@@ -217,7 +284,9 @@ export class LinePool {
     const before = this.state.accounts.length;
     this.state.accounts = this.state.accounts.filter((a) => a.id !== id);
     if (this.state.accounts.length === before) return false;
-    this.save();
+    // 记下来，写盘时告诉合并逻辑「这条是删的，不是磁盘上多的」
+    this.deletedIds.add(id);
+    this.save({ immediate: true });
     return true;
   }
 
@@ -297,12 +366,88 @@ export class LinePool {
     return { ...this.state, schema: this.line.schema, apiBase: this.line.apiBase };
   }
 
-  save() {
+  /**
+   * 标记脏并安排一次合并写。
+   *
+   * 高频路径（recordResult）用它；需要立刻可见时调 `flush()`。
+   */
+  save({ immediate = false } = {}) {
+    // 先标记脏：否则「上一轮刚写完 → 这次结构性变更」会因为 dirty=false 被跳过
+    this.dirty = true;
+    if (immediate || this.flushDelayMs === 0) {
+      this.flush();
+      return;
+    }
+    if (this.pending) return;
+    this.pending = setTimeout(() => {
+      this.pending = null;
+      this.flush();
+    }, this.flushDelayMs);
+    // 不要因为一个待写池子把进程钉住
+    this.pending.unref?.();
+  }
+
+  /**
+   * 立即落盘（进程退出 / 导出 / 测试断言前调用）。
+   *
+   * 多个进程会同时写这个池（网关、注册 worker 回推、CLI、autopilot），
+   * 所以写之前要先拿锁、并检查磁盘是否被别人改过——否则后写的会把
+   * 先写的整个覆盖掉，刚注册成功的号可能直接消失。
+   */
+  flush() {
+    if (this.pending) {
+      clearTimeout(this.pending);
+      this.pending = null;
+    }
+    if (!this.dirty) return false;
     this.state.updatedAt = new Date().toISOString();
     mkdirSync(dirname(this.path), { recursive: true });
-    const tmp = `${this.path}.${randomUUID()}.tmp`;
-    writeFileSync(tmp, JSON.stringify(this.toJSON(), null, 2), { mode: 0o600 });
-    renameSync(tmp, this.path);
+
+    let wrote = false;
+    const locked = withFileLock(this.path, () => {
+      // 只要盘上有内容就合并：本进程可能还没写过（writtenAt=0），
+      // 但别的进程已经写过了，直接覆盖会把它的号抹掉。
+      if (existsSync(this.path) && (!this.writtenAt || isNewerThan(this.path, this.writtenAt))) {
+        const disk = this.#readDisk();
+        if (disk) {
+          this.state.accounts = mergeLineAccounts(this.state.accounts, disk.accounts, this.deletedIds);
+        }
+      }
+      this.deletedIds.clear();
+      const tmp = `${this.path}.${randomUUID()}.tmp`;
+      try {
+        writeFileSync(tmp, JSON.stringify(this.toJSON(), null, 2), { mode: 0o600 });
+        renameSync(tmp, this.path);
+      } catch (error) {
+        try {
+          if (existsSync(tmp)) unlinkSync(tmp);
+        } catch {
+          /* ignore */
+        }
+        throw error;
+      }
+      this.writtenAt = Date.now();
+      wrote = true;
+    });
+
+    // 锁被别的进程占满 / 写失败：脏标记留着，下一轮重试
+    if (!locked.ok) {
+      if (locked.reason === "error") throw locked.error;
+      return false;
+    }
+    if (wrote) this.dirty = false;
+    return wrote;
+  }
+
+  /** 读磁盘上的池子（合并用，失败返回 null）。 */
+  #readDisk() {
+    try {
+      if (!existsSync(this.path)) return null;
+      const parsed = JSON.parse(readFileSync(this.path, "utf8"));
+      return { accounts: Array.isArray(parsed?.accounts) ? parsed.accounts : [] };
+    } catch {
+      return null;
+    }
   }
 }
 

@@ -96,7 +96,7 @@ if (config.flags["self-test"]) {
   process.exit(0);
 }
 
-const { server, adminToken } = createGateway({ config, lane, store, scheduler, log });
+const { server, adminToken, flushPools } = createGateway({ config, lane, store, scheduler, log });
 
 server.listen(config.port, config.host, async () => {
   const machine = await machineHeader().catch(() => null);
@@ -131,6 +131,13 @@ for (const signal of ["SIGINT", "SIGTERM"]) {
       store.flush(); // batched usage counters must not be lost
     } catch (error) {
       log("warn", `state flush failed: ${error.message}`);
+    }
+    try {
+      // 号池也是合并写，退出前刷一次，否则最后几个请求的计数会丢
+      const flushed = flushPools?.() ?? 0;
+      if (flushed) log("info", `flushed ${flushed} pool(s)`);
+    } catch (error) {
+      log("warn", `pool flush failed: ${error.message}`);
     }
     server.close(() => process.exit(0));
     setTimeout(() => process.exit(0), 1500).unref();

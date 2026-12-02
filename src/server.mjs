@@ -2566,12 +2566,25 @@ export function createGateway({ config, lane, store, scheduler, log = () => {} }
 
     // 六条线的总览（面板侧边栏用）
     // 注册前置检查：把 line-docs 里的 registrar.type 喂给 readiness
+    // 邮箱/验证码配置在 21 条线的循环里各读一次就是 42 次文件读，纯浪费。
+    // 这里按 mtime 做 5 秒缓存：面板连着刷新也不会反复读盘，改了配置最多 5 秒后生效。
+    let readinessCache = { at: 0, mail: null, captcha: null };
+    const readinessConfigs = () => {
+      const now = Date.now();
+      if (now - readinessCache.at < 5_000 && readinessCache.mail) return readinessCache;
+      readinessCache = {
+        at: now,
+        mail: readMailConfig(process.cwd()),
+        captcha: readCaptchaConfig(process.cwd()),
+      };
+      return readinessCache;
+    };
+
     const readinessFor = (row) => {
       const doc = LINE_DOCS[row.id] ?? {};
       const type = doc.registrar?.type ?? "protocol";
       const line = { id: row.id, envPrefix: row.envPrefix ?? `${String(row.id).toUpperCase().replace(/-/g, "_")}_`, pyModule: row.pyModule };
-      const mail = readMailConfig(process.cwd());
-      const captcha = readCaptchaConfig(process.cwd());
+      const { mail, captcha } = readinessConfigs();
       const result = readinessReport(process.cwd(), [{ ...line, name: row.name, registrarType: type }]).lines[0];
 
       // 邮箱配了，但类型和这条线不匹配（比如 allmodels 拒 Gmail），也算没就绪
@@ -4267,7 +4280,31 @@ export function createGateway({ config, lane, store, scheduler, log = () => {} }
       });
   });
 
-  return { server, adminToken, allmodels, allmodelsPool, providers: providerRuntime, cleverai, cleveraiPool, cleveraiRelay };
+  // 合并写有 100ms 窗口，退出前必须把它们刷掉，否则最后几个请求的计数会丢
+  const flushPools = () => {
+    let flushed = 0;
+    for (const pool of linePools.values()) {
+      try {
+        if (pool.flush()) flushed++;
+      } catch (error) {
+        log("warn", `pool flush failed (${pool.line?.id}): ${error.message}`);
+      }
+    }
+    return flushed;
+  };
+
+  return {
+    server,
+    adminToken,
+    allmodels,
+    allmodelsPool,
+    providers: providerRuntime,
+    cleverai,
+    cleveraiPool,
+    cleveraiRelay,
+    linePools,
+    flushPools,
+  };
 }
 
 /**
