@@ -6,7 +6,7 @@
 //   /v1/*                 OpenAI-compatible surface for downstream tools
 //   /v1/messages          Anthropic-compatible surface (Claude Code and friends)
 import { createServer } from "node:http";
-import { randomBytes, timingSafeEqual } from "node:crypto";
+import { randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
 import { spawnSync } from "node:child_process";
 import { dirname, join } from "node:path";
@@ -186,10 +186,86 @@ const providerEndpointOverrides = (config) => {
   return parseAliases(process.env.DCG_PROVIDER_ENDPOINTS);
 };
 
+/**
+ * 极简直方图：固定 bucket + sum + count。
+ *
+ * 不用第三方库：Prometheus 只认这几个字段，自己攒够用了。
+ * bucket 覆盖 5ms ~ 60s，网关的真实分布主要落在 200ms ~ 30s。
+ */
+const LATENCY_BUCKETS_MS = [5, 10, 25, 50, 100, 250, 500, 1000, 2500, 5000, 10_000, 30_000, 60_000];
+
+function makeHistogram() {
+  return { counts: new Array(LATENCY_BUCKETS_MS.length).fill(0), sum: 0, count: 0, overflow: 0 };
+}
+
+function observe(histogram, ms) {
+  histogram.sum += ms;
+  histogram.count += 1;
+  for (let index = 0; index < LATENCY_BUCKETS_MS.length; index++) {
+    if (ms <= LATENCY_BUCKETS_MS[index]) {
+      histogram.counts[index] += 1;
+      return;
+    }
+  }
+  histogram.overflow += 1;
+}
+
+function renderHistogram(name, help, histogram, labels = "") {
+  const rows = [`# HELP ${name} ${help}`, `# TYPE ${name} histogram`];
+  const labelSuffix = labels ? `${labels},` : "";
+  // Prometheus 的 bucket 是累积的：le="10" 要包含 le="5" 的那些
+  let cumulative = 0;
+  for (let index = 0; index < LATENCY_BUCKETS_MS.length; index++) {
+    cumulative += histogram.counts[index];
+    rows.push(`${name}_bucket{${labelSuffix}le="${LATENCY_BUCKETS_MS[index]}"} ${cumulative}`);
+  }
+  rows.push(`${name}_bucket{${labelSuffix}le="+Inf"} ${histogram.count}`);
+  rows.push(`${name}_sum{${labels}} ${(histogram.sum / 1000).toFixed(3)}`);
+  rows.push(`${name}_count{${labels}} ${histogram.count}`);
+  return rows;
+}
+
 export function createGateway({ config, lane, store, scheduler, log = () => {} }) {
   const adminToken = ensureAdminToken(config, log);
   const aliases = parseAliases(process.env.DEEPAI_MODEL_ALIASES);
   const stats = { requests: 0, streams: 0, byModel: new Map(), startedAt: Date.now() };
+  // 请求延迟分布：按「全部请求」和「每条线」各记一份
+  const latency = {
+    all: makeHistogram(),
+    byLine: new Map(),
+  };
+
+  /**
+   * 背压计数。
+   *
+   * 上游慢的时候不排队 —— 排队只会让每个请求都超时，还占着内存。
+   * 直接 429 让客户端自己退避，比闷着强。
+   */
+  const inflight = { total: 0, byLine: new Map(), rejections: 0, peak: 0 };
+  const maxConcurrent = Number(config.maxConcurrent ?? 64);
+  const maxConcurrentPerLine = Number(config.maxConcurrentPerLine ?? 16);
+
+  const inflightOf = (lineId) => inflight.byLine.get(lineId) ?? 0;
+
+  /** 尝试占一个并发位。拿不到返回 null。 */
+  const acquireSlot = (lineId) => {
+    if (inflight.total >= maxConcurrent) return null;
+    if (lineId && inflightOf(lineId) >= maxConcurrentPerLine) return null;
+    inflight.total += 1;
+    inflight.peak = Math.max(inflight.peak, inflight.total);
+    if (lineId) inflight.byLine.set(lineId, inflightOf(lineId) + 1);
+    let released = false;
+    return () => {
+      if (released) return;
+      released = true;
+      inflight.total = Math.max(0, inflight.total - 1);
+      if (lineId) inflight.byLine.set(lineId, Math.max(0, inflightOf(lineId) - 1));
+    };
+  };
+  const latencyFor = (lineId) => {
+    if (!latency.byLine.has(lineId)) latency.byLine.set(lineId, makeHistogram());
+    return latency.byLine.get(lineId);
+  };
   const pending = new Map(); // oauth state -> { verifier, challenge, startedAt }
 
   /**
@@ -3992,6 +4068,35 @@ export function createGateway({ config, lane, store, scheduler, log = () => {} }
       const lines = [];
       const esc = (value) => String(value).replace(/\\/g, "\\\\").replace(/"/g, '\\"');
 
+      lines.push("# HELP dcg_inflight 当前并发中的上游请求数");
+      lines.push("# TYPE dcg_inflight gauge");
+      lines.push(`dcg_inflight ${inflight.total}`);
+      lines.push("# HELP dcg_inflight_peak 启动以来并发峰值");
+      lines.push("# TYPE dcg_inflight_peak gauge");
+      lines.push(`dcg_inflight_peak ${inflight.peak}`);
+      lines.push("# HELP dcg_inflight_rejections_total 因并发满被拒的请求数");
+      lines.push("# TYPE dcg_inflight_rejections_total counter");
+      lines.push(`dcg_inflight_rejections_total ${inflight.rejections}`);
+      for (const [lineId, count] of inflight.byLine) {
+        lines.push(`dcg_line_inflight{line="${esc(lineId)}"} ${count}`);
+      }
+
+      lines.push(...renderHistogram(
+        "dcg_request_duration_seconds",
+        "上游请求耗时分布（不含管理面轮询）",
+        latency.all,
+      ));
+      for (const [lineId, histogram] of latency.byLine) {
+        lines.push(
+          ...renderHistogram(
+            "dcg_line_duration_seconds",
+            "每条线的请求耗时分布",
+            histogram,
+            `line="${esc(lineId)}"`,
+          ),
+        );
+      }
+
       lines.push("# HELP dcg_line_accounts 每条线的账号总数");
       lines.push("# TYPE dcg_line_accounts gauge");
       for (const line of OPENAI_LINES) {
@@ -4237,6 +4342,30 @@ export function createGateway({ config, lane, store, scheduler, log = () => {} }
     // 六条 OpenAI 兼容线的反代面：/<line>/v1/*（鉴权在上面的 auth 里做过）
     const relayLine = OPENAI_LINES.find((line) => path.startsWith(line.relayPrefix));
     if (relayLine && path.startsWith(relayLine.relayPrefix)) {
+      // 让请求级统计知道这是哪条线的流量
+      req.relayLine = relayLine;
+
+      // 背压：拿不到并发位就直接 429，不排队
+      const release = acquireSlot(relayLine.id);
+      if (!release) {
+        inflight.rejections += 1;
+        log("warn", `[${req.requestId}] 并发已满，拒绝 ${relayLine.id}（总 ${inflight.total}/${maxConcurrent}）`);
+        res.setHeader("Retry-After", "2");
+        return sendJson(
+          res,
+          429,
+          errorBody(
+            `网关并发已满（${inflight.total}/${maxConcurrent}），稍后重试。`,
+            "rate_limit_error",
+            "gateway_overloaded",
+          ),
+        );
+      }
+      // 释放挂事件而不是 try/finally：下面有十几个 return，
+      // 漏一个就永久占着并发位，最后全线 429
+      res.once("close", release);
+      res.once("finish", release);
+
       // relayPrefix 自带结尾斜杠，slice 出来的就已经带前导斜杠。
       // 以前这里又拼了一个 "/"，得到 "//models" —— 大多数上游能忍，
       // Pollinations 直接 404，kilo 靠 308 重定向兜住。多这一个斜杠没有意义。
@@ -4452,14 +4581,30 @@ export function createGateway({ config, lane, store, scheduler, log = () => {} }
 
   const server = createServer((req, res) => {
     const started = Date.now();
+    // 客户端带了就复用（链路追踪要串起来），没带就自己生成
+    const incoming = String(req.headers["x-request-id"] ?? "").trim();
+    const requestId = /^[A-Za-z0-9._-]{6,64}$/.test(incoming) ? incoming : randomUUID().slice(0, 16);
+    req.requestId = requestId;
+    res.setHeader("X-Request-Id", requestId);
+
     route(req, res)
       .catch((cause) => {
-        log("error", `${req.method} ${req.url} failed: ${cause?.stack ?? cause}`);
+        log("error", `[${requestId}] ${req.method} ${req.url} failed: ${cause?.stack ?? cause}`);
         if (!res.headersSent) sendJson(res, cause?.status ?? 500, errorBody(cause?.message ?? "Gateway failure.", "server_error"));
         else res.destroy();
       })
       .finally(() => {
-        if (config.log === "debug") log("debug", `${req.method} ${req.url} ${res.statusCode} ${Date.now() - started}ms`);
+        const elapsed = Date.now() - started;
+        // 管理面端点（轮询频繁、不代表上游质量）不进直方图
+        const isAdminPath = req.url?.startsWith("/api/admin/") || req.url === "/metrics" || req.url === "/healthz" || req.url === "/readyz";
+        if (!isAdminPath) {
+          observe(latency.all, elapsed);
+          const lineId = req.relayLine?.id;
+          if (lineId) observe(latencyFor(lineId), elapsed);
+        }
+        if (config.log === "debug") {
+          log("debug", `[${requestId}] ${req.method} ${req.url} ${res.statusCode} ${elapsed}ms`);
+        }
       });
   });
 

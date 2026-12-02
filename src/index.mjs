@@ -14,7 +14,9 @@ import { makeLane } from "./lane.mjs";
 import { makeScheduler } from "./scheduler.mjs";
 import { Store } from "./store.mjs";
 import { createGateway } from "./server.mjs";
+import { makeLogger } from "./log.mjs";
 
+// LEVELS / makeLogger 抽到 log.mjs，方便单测日志格式
 const LEVELS = { silent: 0, error: 1, warn: 2, info: 3, debug: 4 };
 
 let config;
@@ -25,10 +27,12 @@ try {
   process.stderr.write(`\n配置错误：${error.message}\n\n`);
   process.exit(2);
 }
-const threshold = LEVELS[config.log] ?? LEVELS.info;
-const log = (level, message) => {
-  if ((LEVELS[level] ?? 9) <= threshold) process.stderr.write(`[${level}] ${message}\n`);
-};
+// DEEPAI_LOG_FORMAT=json 时输出 JSON lines，方便 Loki / jq 吃。
+// 默认仍是人类可读的纯文本 —— 本地开发时 JSON 反而难扫。
+const log = makeLogger({
+  level: config.log,
+  format: String(process.env.DEEPAI_LOG_FORMAT ?? "").toLowerCase() === "json" ? "json" : "text",
+});
 
 const store = Store.at(config.dataDir);
 const machineHeader = makeMachineHeader(config.machineRaw);

@@ -122,3 +122,186 @@ node --test tests/*.test.mjs                          # 352 条全量
 ```
 
 `bench-pool.mjs` 只读本地临时目录，不碰 `data/`。
+
+
+---
+
+# 第五轮：可观测性 + 一致性
+
+上一轮做的是"省资源"，这一轮做的是"出事能查"。
+
+## 1. 请求级 trace id
+
+以前出问题只能靠时间对日志 —— 一次请求横跨网关、注册 worker、上游，
+三方日志里没有共同标识，根本对不上。
+
+现在每个请求都有 `X-Request-Id`：
+
+```
+$ curl -D - -H "X-Request-Id: my-trace-abc123" .../api/admin/lines
+X-Request-Id: my-trace-abc123          # 客户端给了就复用
+
+$ curl -D - .../api/admin/lines
+X-Request-Id: b1d5826c-c74b-44         # 没给就生成
+```
+
+客户端传入的 id 会先校验（`[A-Za-z0-9._-]{6,64}`），不合规的一律重新生成 ——
+否则别人塞个带换行的 id 就能污染日志。
+
+日志里带上了：
+
+```
+[error] [b1d5826c-c74b-44] GET /agnes/v1/models failed: ...
+[debug] [b1d5826c-c74b-44] GET /agnes/v1/models 503 4ms
+```
+
+## 2. 延迟直方图
+
+`/metrics` 以前只有 gauge 和 counter —— 只知道"慢"，不知道慢在 p50 还是 p99。
+
+现在有 `dcg_request_duration_seconds` 和 `dcg_line_duration_seconds`，
+bucket 覆盖 5ms ~ 60s，13 档。
+
+**不统计管理面**：`/api/admin/*`、`/metrics`、`/healthz`、`/readyz` 都是轮询，
+混进直方图会把 p99 拉得毫无意义。
+
+实测（打 5 次 `/agnes/v1/models`）：
+
+```
+dcg_request_duration_seconds_bucket{le="250"} 4
+dcg_request_duration_seconds_bucket{le="+Inf"} 5
+dcg_request_duration_seconds_sum{} 2.091
+dcg_request_duration_seconds_count{} 5
+```
+
+### 踩过的坑：bucket 必须累积
+
+Prometheus histogram 的 `le="10"` 含义是**所有 ≤10ms 的计数**，不是 10ms 那一档。
+
+```js
+// 错的
+cumulative = histogram.counts[index];
+
+// 对的
+cumulative += histogram.counts[index];
+```
+
+写错不会报错，只是 `histogram_quantile()` 算出来全错。
+`tests/metrics-histogram.test.mjs` 专门盯这个。
+
+## 3. 背压
+
+以前对并发完全没限制。上游一慢（429 / 卡住），请求就在内存里堆着，
+每个都握着 socket + 号池账号 + payload buffer。堆到几百个，进程 RSS 起飞，
+最后 OOM 全线挂 —— 连带管理面也打不开。
+
+现在两层限流：
+
+| 层 | 默认 | 配置 |
+| --- | --- | --- |
+| 全局并发 | 64 | `maxConcurrent` |
+| 单条线并发 | 16 | `maxConcurrentPerLine` |
+
+单线独立上限的意义：**一条线卡住不该拖死别的线**。
+
+超限立刻 `429` + `Retry-After: 2`，**不排队** —— 排队只会让每个请求都超时，
+还占着内存。
+
+### 释放挂事件，不包 try/finally
+
+```js
+res.once("close", release);
+res.once("finish", release);
+```
+
+relay 分支里有十几个 `return`，包 `try/finally` 漏一个就永久占着并发位，
+最后全线 429、重启才能恢复。`release` 本身是幂等的（close 和 finish 都会触发）。
+
+实测：
+
+```
+dcg_inflight 0
+dcg_inflight_peak 1
+dcg_inflight_rejections_total 0
+dcg_line_inflight{line="agnes"} 0
+```
+
+`peak 1` 说明真占到了位；当前归零说明释放路径正确。
+
+## 4. 结构化日志
+
+```
+DEEPAI_LOG_FORMAT=json   # 输出 JSON lines
+```
+
+```json
+{"ts":"2026-12-02T11:23:31.900Z","level":"debug","requestId":"trace-json-003","msg":"GET /agnes/v1/models 503 4ms"}
+```
+
+消息里的 `[requestId] ` 前缀会被拆成独立字段，省得每条日志都靠正则。
+
+三个防坑点（都有测试）：
+
+- 换行必须转义 —— 否则一条日志被切成两条，解析器全乱
+- 外部字符串不能覆盖真实 `level` —— `log("info", '{"level":"error"}')` 输出仍是 info
+- 未知 level 按 `warn` 处理 —— 写错成 `log("eror", ...)` 也能看见，不静默吞掉
+
+默认仍是纯文本（本地开发时 JSON 反而难扫）。
+
+## 5. vendor 一致性检查
+
+`patches/files` 是权威副本，`vendor/open-webui` 是实际构建用的。
+两者靠 `Copy-Item` 单向同步，很容易漂 —— 改了 patches 忘了同步，
+构建出来的还是旧代码。
+
+```bash
+npm run verify:vendor          # 检查，漂了退出码 1
+node scripts/verify-vendor.mjs --fix   # 用 patches 覆盖 vendor
+```
+
+实测故意改一个字节：
+
+```
+patches/files → vendor 有 1 个文件对不上：
+  内容不同 1 个：
+    src\lib\apis\deepai\index.ts
+
+修法：node scripts/verify-vendor.mjs --fix
+```
+
+`--fix` 之后回到 `一致（18 个文件）✓`。
+
+## 6. CI 补 3 个 job
+
+| job | 为什么需要 |
+| --- | --- |
+| `windows-smoke` | 整个项目在 Windows 上跑，CI 只在 Linux 验证过。路径分隔符、CRLF、文件锁从来没被自动化盯过 |
+| `vendor` | 漂移检查（`vendor/` 在 CI 里不存在时自动跳过） |
+| `observability` | 日志格式 / 直方图 / 背压 —— 这三块坏了不会报错，只会静默失真 |
+
+## 现在的测试规模
+
+| 套件 | 条数 |
+| --- | --- |
+| `node --test tests/*.test.mjs` | **392** |
+| `pytest tools/mailhub` | 29 |
+| `validate-svelte.mjs` | 12 文件 |
+
+本轮新增 29 条：
+
+| 文件 | 条数 | 盯什么 |
+| --- | --- | --- |
+| `tests/backpressure.test.mjs` | 8 | 限流生效、释放幂等、单线独立上限、重复 release 不压成负数 |
+| `tests/log-format.test.mjs` | 11 | JSON 一条一行、字段可解析、换行转义、level 不被外部覆盖 |
+| `tests/metrics-histogram.test.mjs` | 5 | bucket 累积、+Inf 等于总数、overflow 不进具名桶 |
+| `tests/profile-cleanup.test.mjs` | 5 | （上一轮）只清缓存，cookie 不动 |
+
+## 还剩什么
+
+| 项 | 状态 |
+| --- | --- |
+| `server.mjs` 4723 行 / 116 路由 | 未拆。收益是维护性，风险是回归面大，建议单独一轮做 |
+| 95 个空 `catch {}` | 未逐个审。已确认写盘路径的都改成 log 了 |
+| ESLint / `tsc --checkJs` | 未加 |
+| 覆盖率统计 | 未加（`node --test --experimental-test-coverage` 可直接用） |
+| `CHANGELOG.md` | 未建 |

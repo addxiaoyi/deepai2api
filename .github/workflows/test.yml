@@ -46,3 +46,50 @@ jobs:
       - run: npm install --no-save --no-package-lock svelte@4 svelte-preprocess@5 typescript@5
       - name: 编译校验
         run: node scripts/validate-svelte.mjs
+
+  windows-smoke:
+    name: windows (路径/换行/任务计划)
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - run: npm ci || npm install
+      # 这条在 Linux 上永远不会暴露问题：路径分隔符、CRLF、写权限
+      - name: gateway 测试（Windows）
+        run: node --test tests/pool-flush.test.mjs tests/pool-cross-process.test.mjs tests/profile-cleanup.test.mjs tests/domainhub.test.mjs
+      - name: 号池性能基线不退化
+        run: node scripts/bench-pool.mjs
+      - name: 配置加载不炸
+        run: node src/index.mjs --list-models
+        continue-on-error: true
+
+  vendor:
+    name: patches/files ↔ vendor 一致性
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      # vendor/open-webui 是 gitignore 的实体目录，CI 里没有 —— 只在存在时检查
+      - name: 检查漂移
+        run: |
+          if [ -d vendor/open-webui ]; then
+            node scripts/verify-vendor.mjs
+          else
+            echo "vendor/ 未检出（gitignore），跳过"
+          fi
+
+  observability:
+    name: 日志/指标/背压
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      # 这三块坏了不会报错，只会静默失真 —— 必须有专门盯着
+      - name: 回归
+        run: node --test tests/log-format.test.mjs tests/metrics-histogram.test.mjs tests/backpressure.test.mjs
