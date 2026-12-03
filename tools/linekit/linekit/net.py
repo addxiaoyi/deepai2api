@@ -8,6 +8,7 @@ from typing import Any
 import httpx
 
 from .errors import Transport
+from .proxy_report import report as report_proxy
 
 CHROME_MAJOR = (131, 132, 133, 134, 135)
 PLATFORMS = (
@@ -54,7 +55,19 @@ def build_client(
 
 
 def request(client: httpx.Client, method: str, url: str, **kwargs: Any) -> httpx.Response:
+    # 代理一旦配置在 client 上，httpx 会把它放在 client.proxy；拿它做上报的键。
+    # 没配代理就没有可上报的东西。
+    proxy = getattr(client, "proxy", "") or ""
     try:
-        return client.request(method, url, **kwargs)
+        response = client.request(method, url, **kwargs)
     except httpx.HTTPError as exc:
+        if proxy:
+            # 传输层失败是最强的信号：这条代理连目标站都到不了
+            report_proxy(proxy, ok=False, error=f"{exc.__class__.__name__}: {exc}")
         raise Transport(f"{method} {url} failed: {exc.__class__.__name__}: {exc}") from exc
+
+    if proxy:
+        # 5xx 算代理之外的问题，不赖代理；4xx（尤其 403）才更像「这条 IP 被目标站拒了」。
+        ok = response.status_code < 400 or response.status_code in (401, 429)
+        report_proxy(proxy, ok=ok, status=response.status_code)
+    return response

@@ -199,9 +199,69 @@ autopilot 每轮自动刷一次 `data/proxies.txt`，保证注册机拿到的是
 > 为什么 pick 接口脱敏、export 不脱敏：前者是 HTTP 响应（会进浏览器/日志），
 > 后者是落盘给同机子进程读的文件（0600）。密码只在必要的地方出现。
 
-## 十二、还差什么
+## 十二、自动补货与健康回写（闭环最后两口气）
+
+### 12.1 邮箱池自动补货
+
+池子会见底。手工 `pool import` 的结果就是「跑到一半 POOL_EMPTY」，整批任务白跑。
+
+```bash
+python -m mailhub pool replenish --target 50 --batch 20
+python -m mailhub pool replenish --dry-run     # 只算缺多少，不造号
+```
+
+策略：
+
+| 参数 | 含义 |
+| --- | --- |
+| `--target 50` | 池里至少保留多少个「可用 + 租出」的号 |
+| `--batch 20` | 单次最多造多少个（防止一次打爆 provider 配额） |
+| `--dry-run` | 只返回 `needed`，不真造 |
+
+两种补货模式的差别在**凭据从哪来**：
+
+- **static**（IMAP / Cloudflare catch-all）：密码是全局的，池里只存地址
+- **per-address**（DuckMail / mail.tm）：每个地址一个随机密码，写进 `<db>.secrets.json`（0600）
+
+> 为什么不把密码塞进池的 `meta`：`pool.py` 刻意让明文不进 SQL（只存 sha256 指纹）。
+> 补货这条路径塞回去，等于从后门破坏了那个设计。
+
+连续 3 次 `mint` 失败就停手 —— 一次失败可能是限流，三次都失败是 provider 坏了，硬撑只会更慢。
+
+### 12.2 代理健康回写
+
+代理池自己测活只能证明「能连目标站」，证明不了「目标站不封这条 IP」。
+注册机跑注册时拿到的 403/超时才是真信号，但以前这些信号随进程退出就丢了。
+
+数据流：
+
+```
+注册机（Python tools/linekit/net.py）
+  └─ 每次带代理的请求 → data/proxy-report.jsonl（追加一行）
+       └─ autopilot 每轮 POST /api/admin/proxies/pool/ingest
+            └─ pool.recordResult() → 坏代理降级
+```
+
+报告格式（一行一条）：
+
+```json
+{"ts": 1764700000.0, "proxy": "http://user:***@host:port", "ok": false, "status": 403, "line": "kilo", "error": ""}
+```
+
+判定：**4xx（尤其 403）算代理的锅**，5xx 不算（那是目标站自己的问题）。
+连续 3 次失败 → `unhealthy`，从 `pick` 里消失。
+
+**顺序很重要**：autopilot 先 `ingest` 再 `export` —— 否则这一轮导出的 `proxies.txt`
+里还带着刚刚被证明坏掉的代理。
+
+```
+一轮结束：健康 2/2，池异常 0，补池 0，导出清理 0，缓存清理 0，打码 OK，养号 0，捞回 0，代理 3，代理回写 12，data 50.9MB
+```
+
+## 十三、还差什么
 
 | 项 | 说明 |
 | --- | --- |
 | **AI Agent** | 见 §四，刻意不接 |
 | **Studio UI** | RegisterHub 的 Web 工作台没有搬；本项目的面板是 Open WebUI fork |
+| **补货阈值告警** | 现在只在 autopilot 里调，池见底时没有单独的告警 |

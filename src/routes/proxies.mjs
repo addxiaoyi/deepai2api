@@ -8,6 +8,7 @@
 
 import { scoreBatch, scoreIp } from "../ip-score.mjs";
 import { exportProxyList, pickForRegistrar } from "../proxy-bridge.mjs";
+import { ingestProxyReport } from "../proxy-report.mjs";
 
 export function createProxyRoutes(ctx) {
   const {
@@ -174,6 +175,12 @@ export function createProxyRoutes(ctx) {
         // 只回 host:port 形态，够面板显示「取到了几条」
         proxies: list.map((url) => url.replace(/\/\/[^@/]*@/, "//***@")),
       });
+    }
+
+    // 注册机的代理使用结果回写：读 data/proxy-report.jsonl → pool.recordResult
+    if (path === "/api/admin/proxies/pool/ingest" && req.method === "POST") {
+      const result = ingestProxyReport(process.cwd(), proxyscrapePool, { log });
+      return sendJson(res, 200, { ok: true, ...result, pool: safeStats(proxyscrapePool) });
     }
 
     if (path === "/api/admin/proxies/pool/export" && req.method === "POST") {

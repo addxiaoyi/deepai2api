@@ -543,6 +543,20 @@ async function probeKeys(config) {
 }
 
 /**
+ * 灌入注册机写的代理使用报告。
+ *
+ * 顺序很重要：**先 ingest 再 export** —— 否则这一轮导出的清单里还带着
+ * 刚刚被注册机证明坏掉的代理。
+ */
+async function ingestProxyReports(config) {
+  const result = await api("/api/admin/proxies/pool/ingest", { method: "POST", body: {} });
+  if (result.status !== 200) return { skipped: true, status: result.status };
+  const processed = result.body?.processed ?? 0;
+  if (processed) log(`代理报告：处理 ${processed} 条，失败 ${result.body?.failed ?? 0}`);
+  return { processed, failed: result.body?.failed ?? 0 };
+}
+
+/**
  * 把代理池导出成注册机能直接读的 `data/proxies.txt`。
  *
  * 注册机是独立子进程，没有 HTTP 客户端，只能读文件或命令行参数。
@@ -761,6 +775,7 @@ async function tick() {
   round.keyBudgets = await checkKeyBudgets(config);
   round.warmup = await warmAccounts(config);
   round.recovery = await recoverAccounts(config);
+  round.proxyReport = await ingestProxyReports(config);
   round.proxies = await syncProxyList(config);
   round.pools = await replenish(config);
   round.rotate = rotateLogs(config);
@@ -789,6 +804,7 @@ async function tick() {
       `，养号 ${round.warmup?.ran ?? 0}` +
       `，捞回 ${round.recovery?.recovered ?? 0}` +
       `，代理 ${round.proxies?.count ?? 0}` +
+      `，代理回写 ${round.proxyReport?.processed ?? 0}` +
       `，data ${round.dataMb}MB`,
   );
   return round;

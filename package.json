@@ -138,7 +138,9 @@
     "test:registerhub": "node --test tests/ip-score.test.mjs tests/proxy-pool.test.mjs tests/usage-ledger.test.mjs tests/net-guard.test.mjs tests/secrets.test.mjs",
     "test:slider": "python -m pytest tools/slider/tests -q",
     "test:proxy-bridge": "node --test tests/proxy-bridge.test.mjs",
-    "test:mail-pool": "python -m pytest tools/mailhub/tests/test_pool.py tools/mailhub/tests/test_pooled.py -q"
+    "test:mail-pool": "python -m pytest tools/mailhub/tests/test_pool.py tools/mailhub/tests/test_pooled.py -q",
+    "test:proxy-report": "node --test tests/proxy-report.test.mjs",
+    "mailpool:replenish": "python -m mailhub pool replenish"
   },
   "engines": {
     "node": ">=20"

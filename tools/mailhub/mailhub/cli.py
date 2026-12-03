@@ -131,6 +131,33 @@ def cmd_pool(args: argparse.Namespace) -> int:
         if args.pool_action == "reap":
             print(json.dumps({"ok": True, "reaped": pool.reap_expired()}, ensure_ascii=False))
             return 0
+
+        if args.pool_action == "replenish":
+            from .replenish import replenish
+
+            # replenish 的默认就是 duckmail：只有它会「造新地址」，
+            # imap/outlook 这些只是「读已有邮箱」，拿它们补货等于没补。
+            provider_name = (args.provider or "").strip().lower()
+            if provider_name in ("", "imap"):
+                provider_name = "duckmail"
+            if provider_name not in ("duckmail",):
+                print(json.dumps({"ok": False, "code": "PROVIDER_CANNOT_MINT", "error": f"{provider_name} 不会造新地址，只有 duckmail 能补货"}, ensure_ascii=False))
+                return 2
+
+            from .providers import DuckMailProvider
+
+            mailer = DuckMailProvider(api_key=os.environ.get("DUCKMAIL_API_KEY", ""))
+
+            def mint() -> dict:
+                box = mailer.acquire()
+                return {"address": box.address, "password": box.password}
+
+            try:
+                result = replenish(args.db, mint=mint, target=args.target, batch=args.batch, provider=provider_name, dry_run=args.dry_run)
+            finally:
+                mailer.close()
+            print(json.dumps(result, ensure_ascii=False))
+            return 0 if result.get("ok") else 2
     finally:
         pool.close()
 
@@ -143,12 +170,15 @@ def build_parser() -> argparse.ArgumentParser:
     sub = parser.add_subparsers(dest="command", required=True)
 
     p_pool = sub.add_parser("pool", help="邮箱池：stats / list / import / reap")
-    p_pool.add_argument("pool_action", choices=["stats", "list", "import", "reap"])
+    p_pool.add_argument("pool_action", choices=["stats", "list", "import", "reap", "replenish"])
     p_pool.add_argument("--db", default=os.environ.get("MAILHUB_POOL_DB", "data/mail-pool.db"))
     p_pool.add_argument("--file", default="")
     p_pool.add_argument("--provider", default="imap")
     p_pool.add_argument("--status", default="")
     p_pool.add_argument("--limit", type=int, default=50)
+    p_pool.add_argument("--target", type=int, default=50, help="补货目标：池里至少保留多少个可用号")
+    p_pool.add_argument("--batch", type=int, default=20, help="单次最多造多少个")
+    p_pool.add_argument("--dry-run", action="store_true")
     p_pool.set_defaults(func=cmd_pool)
 
     def common(p: argparse.ArgumentParser) -> None:
