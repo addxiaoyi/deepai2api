@@ -1241,6 +1241,7 @@ docs/APPLE-POOL.md     Apple ID（icloud）走同一套 desktop_auth：本地 TO
 docs/ICLOUD-SIGNUP.md  iCloud 注册协议：实测端点、capability 门槛、短信通道（5sim / sms-activate）
 docs/ONEAI-POOL.md      One AI API Key：注册机 + KeyUi 建 Key + /oneai/v1/ 号池
 docs/UNCENSORED-API-POOL.md  uncensoredapi 榜单落地：17 家 provider 实测 + Inferway 注册机
+docs/RECOVERY.md          自动恢复（退避探活）
 docs/HEALTH.md            失败分类与账号降级
 docs/WARMUP.md            养号 / 保号
 docs/SMS-PLATFORMS.md      接码平台清单（含兼容层）

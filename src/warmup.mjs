@@ -220,15 +220,17 @@ export function warmupConfigPath(repoRoot) {
 
 export function readWarmupConfig(repoRoot) {
   const path = warmupConfigPath(repoRoot);
-  if (!existsSync(path)) return { policy: { ...DEFAULT_POLICY }, lines: {} };
+  if (!existsSync(path)) return { policy: { ...DEFAULT_POLICY }, lines: {}, recovery: {} };
   try {
     const parsed = JSON.parse(readFileSync(path, "utf8"));
     return {
       policy: normalizePolicy({ ...DEFAULT_POLICY, ...(parsed?.policy ?? {}) }),
       lines: parsed?.lines ?? {},
+      // 自动恢复的策略也放同一份文件，少一个配置文件
+      recovery: parsed?.recovery ?? {},
     };
   } catch {
-    return { policy: { ...DEFAULT_POLICY }, lines: {} };
+    return { policy: { ...DEFAULT_POLICY }, lines: {}, recovery: {} };
   }
 }
 
@@ -238,6 +240,7 @@ export function writeWarmupConfig(repoRoot, next) {
   const merged = {
     policy: normalizePolicy({ ...DEFAULT_POLICY, ...(next?.policy ?? {}) }),
     lines: next?.lines ?? {},
+    recovery: next?.recovery ?? {},
   };
   const tmp = `${path}.${process.pid}.tmp`;
   writeFileSync(tmp, JSON.stringify(merged, null, 2), { mode: 0o600 });

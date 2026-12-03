@@ -130,7 +130,8 @@
     "test:smschain": "python -m pytest tools/smschain/tests --import-mode=importlib -q",
     "test:route-score": "node --test tests/route-score.test.mjs",
     "test:warmup": "node --test tests/warmup.test.mjs",
-    "test:health": "node --test tests/health.test.mjs tests/store-health.test.mjs tests/lock.test.mjs"
+    "test:health": "node --test tests/health.test.mjs tests/store-health.test.mjs tests/lock.test.mjs",
+    "test:recovery": "node --test tests/recovery.test.mjs tests/recovery-runner.test.mjs"
   },
   "engines": {
     "node": ">=20"

@@ -543,6 +543,34 @@ async function probeKeys(config) {
 }
 
 /**
+ * 自动恢复：探活隔离/下线的号，能通就放回池里。
+ *
+ * 和养号的区别：养号是「预防」（号还活着，保持活跃），
+ * 恢复是「治疗」（号已被摘掉，试试还能不能回来）。
+ */
+async function recoverAccounts(config) {
+  if (config.recovery === false) return { skipped: true };
+
+  const preview = await api("/api/admin/recovery");
+  if (preview.status !== 200) return { skipped: true };
+  const outOfService = preview.body?.outOfService ?? 0;
+  if (!outOfService) return { outOfService: 0, recovered: 0 };
+
+  if (dryRun) {
+    log(`[dry] ${outOfService} 个号离线，其中 ${preview.body?.due ?? 0} 个该探活`);
+    return { outOfService, due: preview.body?.due ?? 0, dry: true };
+  }
+
+  const run = await api("/api/admin/recovery/run", { method: "POST", body: {} });
+  if (run.status !== 200) {
+    await alert(config, "warn", "自动恢复失败", `HTTP ${run.status}`);
+    return { ok: false, status: run.status };
+  }
+  if (run.body?.recovered) log(`自动恢复：捞回 ${run.body.recovered} 个号`);
+  return { outOfService, recovered: run.body?.recovered ?? 0, stillOut: run.body?.stillOut ?? 0 };
+}
+
+/**
  * 养号：让长期没动的号保持活跃，顺便提前发现失效的 key。
  *
  * 只调网关自己的接口 —— autopilot 是外部进程，不该知道各条线怎么调上游。
@@ -719,6 +747,7 @@ async function tick() {
   round.pigeonw = await checkPigeonw(config);
   round.keyBudgets = await checkKeyBudgets(config);
   round.warmup = await warmAccounts(config);
+  round.recovery = await recoverAccounts(config);
   round.pools = await replenish(config);
   round.rotate = rotateLogs(config);
   round.exports = cleanupExports(config);
@@ -744,6 +773,7 @@ async function tick() {
       `，缓存清理 ${round.profiles.removed ?? 0}` +
       `，打码 ${round.ohmy?.running ? "OK" : "停"}` +
       `，养号 ${round.warmup?.ran ?? 0}` +
+      `，捞回 ${round.recovery?.recovered ?? 0}` +
       `，data ${round.dataMb}MB`,
   );
   return round;

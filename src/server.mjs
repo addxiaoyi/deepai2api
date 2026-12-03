@@ -31,6 +31,8 @@ import { createSseUsageParser } from "./sse-usage.mjs";
 import { explainRanking, rankRoutes } from "./route-score.mjs";
 import { readWarmupConfig, policyForLine, summarizeWarmup, writeWarmupConfig } from "./warmup.mjs";
 import { readWarmupState, runWarmupRound } from "./warmup-runner.mjs";
+import { summarizeRecovery } from "./recovery.mjs";
+import { readRecoveryState, recoveredFields, runRecoveryRound } from "./recovery-runner.mjs";
 import { createBreaker } from "./circuit.mjs";
 import {
   readPigeonwConfig,
@@ -240,6 +242,30 @@ export function createGateway({ config, lane, store, scheduler, log = () => {} }
   // OhMyCaptcha 安装是几分钟的活，只能后台跑；这里存进度给面板轮询
   const ohmyJob = { running: false, ok: null, steps: [], startedAt: null, finishedAt: null, error: null };
 
+  // ---------------------------------------------------------------- 自动恢复
+  /** 把恢复成功的号放回池里（清零 strikes、解除隔离）。 */
+  const reviveAccount = (compositeId, account) => {
+    const fields = recoveredFields();
+    if (account.line === "deepai") {
+      const raw = (store.accounts ?? []).find((row) => row.id === account.id);
+      if (raw) {
+        Object.assign(raw, fields);
+        store.save?.();
+        log("info", `账号 ${raw.label ?? raw.id} 已自动恢复`);
+      }
+      return;
+    }
+    const pool = linePools.get(account.line);
+    if (!pool) return;
+    const rawId = String(compositeId).includes(":") ? String(compositeId).split(":").slice(1).join(":") : account.id;
+    const row = pool.getAccount?.(rawId);
+    if (row) {
+      Object.assign(row, fields);
+      pool.save?.();
+      log("info", `账号 ${account.line}/${row.label ?? rawId} 已自动恢复`);
+    }
+  };
+
   // ---------------------------------------------------------------- 养号 / 保号
   /**
    * 把所有线的账号摊平成一份列表。
@@ -257,6 +283,9 @@ export function createGateway({ config, lane, store, scheduler, log = () => {} }
         linkedAt: account.linkedAt ?? null,
         lastUsedAt: account.lastUsedAt ?? null,
         healthy: account.healthy !== false,
+        // 健康阶梯的字段必须带上 —— 不然恢复逻辑看到的永远是 healthy
+        state: account.state ?? (account.healthy === false ? "quarantined" : "healthy"),
+        strikes: account.strikes ?? 0,
         cooldownUntil: account.cooldownUntil ?? 0,
         apiKey: account.apiKey ?? "",
       });
@@ -272,7 +301,11 @@ export function createGateway({ config, lane, store, scheduler, log = () => {} }
           line: line.id,
           linkedAt: record.createdAt ?? record.linkedAt ?? null,
           lastUsedAt: record.lastUsedAt ?? null,
-          healthy: record.healthy !== false && record.status !== "invalid",
+          healthy: record.healthy !== false && record.status !== "invalid" && record.status !== "retired",
+          state:
+            record.state ??
+            (record.status === "retired" ? "retired" : record.healthy === false ? "quarantined" : "healthy"),
+          strikes: record.strikes ?? record.failures ?? 0,
           cooldownUntil: record.cooldownUntil ?? 0,
           apiKey: record.apiKey ?? record.key ?? "",
         });
@@ -3677,6 +3710,41 @@ export function createGateway({ config, lane, store, scheduler, log = () => {} }
       row.assigned = Array.from(new Set([...(row.assigned ?? []), line]));
       writeDomainPool(process.cwd(), pool);
       return sendJson(res, 200, { ok: true, fqdn, assigned: row.assigned });
+    }
+
+    // ---------------------------------------------------------- 自动恢复
+    if (path === "/api/admin/recovery" && req.method === "GET") {
+      const config = readWarmupConfig(process.cwd());
+      const state = readRecoveryState(process.cwd());
+      const accounts = collectWarmAccounts();
+      return sendJson(res, 200, {
+        ok: true,
+        ...summarizeRecovery({ accounts, policy: config.recovery ?? {}, state }),
+      });
+    }
+
+    if (path === "/api/admin/recovery/run" && req.method === "POST") {
+      let body = {};
+      try {
+        body = await readJson(req);
+      } catch {
+        body = {};
+      }
+      const config = readWarmupConfig(process.cwd());
+      const dryRun = body.dryRun === true;
+      const result = await runRecoveryRound({
+        repoRoot: process.cwd(),
+        accounts: collectWarmAccounts(),
+        policy: { ...(config.recovery ?? {}), ...(body.policy ?? {}) },
+        probe: (account) => warmOne(account, "probe"),
+        onRecovered: reviveAccount,
+        dryRun,
+      });
+      log(
+        "info",
+        `自动恢复：探活 ${result.probed}，捞回 ${result.recovered}，仍离线 ${result.stillOut}${dryRun ? "（演练）" : ""}`,
+      );
+      return sendJson(res, 200, { ok: true, dryRun, ...result, state: undefined });
     }
 
     // ---------------------------------------------------------- 养号 / 保号
