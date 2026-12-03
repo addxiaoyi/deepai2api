@@ -37,6 +37,30 @@ export const SMS_PROVIDERS = {
       return { ok: true, balance: Number(match[1]), currency: "RUB" };
     },
   },
+  "1024sms": {
+    label: "1024sms.com（短效接码）",
+    fields: ["api_key", "country", "service"],
+    // 这家不是 2captcha/sms-activate 的老协议，是 /api/member/open/v1 的 REST：
+    //   GET  /balance   Bearer key
+    // 下单流程在 Python 侧（tools/sms1024），这里只查余额。
+    balance: async (config, fetchImpl = fetch) => {
+      const res = await fetchImpl("https://1024sms.com/api/member/open/v1/balance", {
+        headers: {
+          Authorization: `Bearer ${config.api_key}`,
+          Accept: "application/json",
+          "User-Agent": "dcg-smshub/1.0",
+        },
+        signal: AbortSignal.timeout(15_000),
+      });
+      if (!res.ok) {
+        const text = (await res.text().catch(() => "")).slice(0, 120);
+        return { ok: false, error: `HTTP ${res.status} ${text}` };
+      }
+      const data = await res.json().catch(() => ({}));
+      const balance = Number(data?.balance ?? data?.amount ?? 0);
+      return { ok: true, balance, currency: "USD", raw: data };
+    },
+  },
   smspool: {
     label: "smspool.net",
     fields: ["api_key"],

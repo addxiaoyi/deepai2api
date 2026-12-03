@@ -182,4 +182,14 @@ def build_provider(cfg, *, proxy: str = "") -> SmsProvider:
         return SmsActivate(cfg, proxy=proxy)
     if name == "smspool":
         return SmsPool(cfg, proxy=proxy)
+    if name in ("1024sms", "sms1024"):
+        import pathlib as _pl
+        import sys as _sys
+
+        _pkg = _pl.Path(__file__).resolve().parents[2] / "sms1024"
+        if _pkg.is_dir() and str(_pkg) not in _sys.path:
+            _sys.path.insert(0, str(_pkg))
+        from sms1024 import Sms1024Provider
+
+        return Sms1024Provider(getattr(cfg, "api_key", "") or "")
     raise SmsFailed(f"unknown sms provider {cfg.provider!r}")

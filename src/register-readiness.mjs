@@ -12,6 +12,8 @@
 
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
+import { readSmsConfig } from "./smshub.mjs";
+import { LINE_MAIL_POLICY } from "./line-mail.mjs";
 
 /** 邮箱配置：优先 data/mailhub.json，其次 LINE_IMAP_* 环境变量。 */
 export function readMailConfig(repoRoot) {
@@ -109,7 +111,7 @@ export function checkRegistrarTool(repoRoot, line) {
  *
  * @returns {{ ready: boolean, blockers: string[], checks: object }}
  */
-export function readinessFor(repoRoot, line, mail, captcha) {
+export function readinessFor(repoRoot, line, mail, captcha, sms = null) {
   const tool = checkRegistrarTool(repoRoot, line);
   const type = line.registrarType ?? "protocol";
 
@@ -128,6 +130,16 @@ export function readinessFor(repoRoot, line, mail, captcha) {
   if (!mail.configured) blockers.push("邮箱通道未配置（data/mailhub.json）");
   if (!captcha.configured) blockers.push("验证码未配置（data/captchahub.json 或本地 solver）");
 
+  // 必须手机号的线：没配短信通道就到不了可用状态。
+  // 这里的文案要能直接照着做 —— 只说"未配置"没用，要告诉人去哪配。
+  const needsPhone = LINE_MAIL_POLICY[line.id]?.needsPhone === true;
+  if (needsPhone && sms && !sms.configured) {
+    blockers.push(
+      "需要手机号，但短信通道未配置 —— 到「注册机 → 设置 → 短信通道」选 1024sms 并填 API 密钥" +
+        "（data/smshub.json），或先用 --sms-provider manual 手工给号",
+    );
+  }
+
   return {
     ready: blockers.length === 0,
     blockers,
@@ -135,6 +147,11 @@ export function readinessFor(repoRoot, line, mail, captcha) {
       tool,
       mail: { configured: mail.configured, provider: mail.provider },
       captcha: { configured: captcha.configured, cloudProviders: captcha.cloudProviders, solverUrl: captcha.solverUrl },
+      sms: {
+        needed: needsPhone,
+        configured: sms?.configured === true,
+        provider: sms?.provider ?? null,
+      },
     },
   };
 }
@@ -143,13 +160,15 @@ export function readinessFor(repoRoot, line, mail, captcha) {
 export function readinessReport(repoRoot, lines) {
   const mail = readMailConfig(repoRoot);
   const captcha = readCaptchaConfig(repoRoot);
+  const sms = readSmsConfig(repoRoot);
   const rows = lines.map((line) => {
-    const row = readinessFor(repoRoot, line, mail, captcha);
+    const row = readinessFor(repoRoot, line, mail, captcha, sms);
     return { id: line.id, name: line.name, registrarType: line.registrarType ?? "protocol", ...row };
   });
   return {
     mail,
     captcha,
+    sms,
     ready: rows.filter((row) => row.ready).length,
     total: rows.length,
     lines: rows,

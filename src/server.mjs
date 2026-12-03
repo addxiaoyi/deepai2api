@@ -3573,6 +3573,44 @@ export function createGateway({ config, lane, store, scheduler, log = () => {} }
       return sendJson(res, 200, { ok: true, fqdn, assigned: row.assigned });
     }
 
+    // ------------------------------------------------- 短信通道覆盖度（智能化）
+    // 「哪些线要手机号、现在的短信通道能不能覆盖」——这本来要靠人记，现在算出来。
+    if (path === "/api/admin/smshub/coverage" && req.method === "GET") {
+      const sms = readSmsConfig(process.cwd());
+      // 1024SMS 的服务名映射（和 tools/sms1024/provider.py 的 DEFAULT_SERVICES 对齐）
+      const SERVICE_MAP = {
+        apple: "apple",
+        icloud: "apple",
+        poe: "poe",
+        aws: "amazon",
+        amd: "microsoft",
+        deepai: "",
+        giteeai: "google",
+      };
+      const rows = Object.entries(LINE_MAIL_POLICY)
+        .filter(([, policy]) => policy.needsPhone === true)
+        .map(([lineId, policy]) => {
+          const service = SERVICE_MAP[lineId] ?? "";
+          return {
+            line: lineId,
+            name: LINE_DOCS[lineId]?.name ?? lineId,
+            service,
+            supported: Boolean(service),
+            note: policy.note ?? "",
+          };
+        });
+      return sendJson(res, 200, {
+        ok: true,
+        provider: sms.provider,
+        configured: sms.configured,
+        // 一句话结论，面板直接显示
+        hint: sms.configured
+          ? `短信通道 ${sms.provider} 已配置，需要手机号的 ${rows.length} 条线可以自动接码。`
+          : `有 ${rows.length} 条线需要手机号，但短信通道未配置。到「设置 → 短信通道」选 1024sms 填密钥即可全部打通。`,
+        needingPhone: rows,
+      });
+    }
+
     // ---------------------------------------------------------- 短信通道 smshub
     if (path === "/api/admin/smshub/config" && req.method === "GET") {
       const sms = readSmsConfig(process.cwd());

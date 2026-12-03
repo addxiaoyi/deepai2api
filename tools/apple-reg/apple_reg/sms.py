@@ -206,6 +206,22 @@ def build_provider(
         return FiveSimProvider(key, country=country or "england", transport=transport)
     if provider in ("sms-activate", "smsactivate"):
         return SmsActivateProvider(key, country=country or "0", transport=transport)
+    if provider in ("1024sms", "sms1024"):
+        # 1024SMS 的 provider 在独立包里，避免给 apple-reg 增加硬依赖
+        import pathlib as _pl
+        import sys as _sys
+
+        _pkg = _pl.Path(__file__).resolve().parents[2] / "sms1024"
+        if _pkg.is_dir() and str(_pkg) not in _sys.path:
+            _sys.path.insert(0, str(_pkg))
+        try:
+            from sms1024 import Sms1024Provider
+        except ImportError as exc:  # pragma: no cover
+            raise SmsError(
+                "1024sms 需要 tools/sms1024（把它加到 PYTHONPATH）",
+                kind="sms_unknown_provider",
+            ) from exc
+        return Sms1024Provider(key, country=country or "usa", transport=transport)
     raise SmsError(f"未知短信通道：{name}", kind="sms_unknown_provider")
 
 
