@@ -29,6 +29,8 @@ import { appendUsage, billUsage, exportRows, rotateUsageLog, summarizeUsage, tai
 import { costOf, readPricing, summarizePricing, writePricing } from "./pricing.mjs";
 import { createSseUsageParser } from "./sse-usage.mjs";
 import { explainRanking, rankRoutes } from "./route-score.mjs";
+import { readWarmupConfig, policyForLine, summarizeWarmup, writeWarmupConfig } from "./warmup.mjs";
+import { readWarmupState, runWarmupRound } from "./warmup-runner.mjs";
 import { createBreaker } from "./circuit.mjs";
 import {
   readPigeonwConfig,
@@ -237,6 +239,109 @@ export function createGateway({ config, lane, store, scheduler, log = () => {} }
 
   // OhMyCaptcha 安装是几分钟的活，只能后台跑；这里存进度给面板轮询
   const ohmyJob = { running: false, ok: null, steps: [], startedAt: null, finishedAt: null, error: null };
+
+  // ---------------------------------------------------------------- 养号 / 保号
+  /**
+   * 把所有线的账号摊平成一份列表。
+   *
+   * 为什么不在 store 里存：号分散在两条路径上 —— DeepAI 走 store.accounts，
+   * 其他线走各自的 LinePool。养号只关心「有哪些号、多久没动」，不关心存在哪。
+   */
+  const collectWarmAccounts = () => {
+    const rows = [];
+    for (const account of store.accounts ?? []) {
+      rows.push({
+        id: account.id,
+        label: account.label ?? account.username ?? account.id,
+        line: "deepai",
+        linkedAt: account.linkedAt ?? null,
+        lastUsedAt: account.lastUsedAt ?? null,
+        healthy: account.healthy !== false,
+        cooldownUntil: account.cooldownUntil ?? 0,
+        apiKey: account.apiKey ?? "",
+      });
+    }
+    for (const line of OPENAI_LINES) {
+      const pool = linePools.get(line.id);
+      if (!pool) continue;
+      for (const record of pool.records()) {
+        rows.push({
+          id: `${line.id}:${record.id}`,
+          rawId: record.id,
+          label: record.label ?? record.email ?? record.id,
+          line: line.id,
+          linkedAt: record.createdAt ?? record.linkedAt ?? null,
+          lastUsedAt: record.lastUsedAt ?? null,
+          healthy: record.healthy !== false && record.status !== "invalid",
+          cooldownUntil: record.cooldownUntil ?? 0,
+          apiKey: record.apiKey ?? record.key ?? "",
+        });
+      }
+    }
+    return rows;
+  };
+
+  // 养号用哪个模型：优先 flash（便宜快），否则第一个。
+  // 缓存 10 分钟 —— 别每个号都拉一次目录。
+  let warmModelCache = { at: 0, model: "" };
+  const warmModel = async () => {
+    if (warmModelCache.model && Date.now() - warmModelCache.at < 600_000) return warmModelCache.model;
+    try {
+      const catalog = await lane.getCatalog();
+      const pick = catalog.find((row) => /flash/i.test(String(row.id))) ?? catalog[0];
+      warmModelCache = { at: Date.now(), model: pick?.id ?? "" };
+      return warmModelCache.model;
+    } catch {
+      return "";
+    }
+  };
+
+  /**
+   * 养号的实际动作。
+   *
+   * probe：只拉一次模型列表，最便宜；能 200 就说明 key 还有效
+   * chat：发一条 1 token 的消息，让上游看到真实调用
+   */
+  const warmOne = async (account, mode) => {
+    if (mode === "none") return { ok: true, detail: "skipped" };
+
+    if (account.line === "deepai") {
+      const raw = store.findAccountById?.(account.id) ?? (store.accounts ?? []).find((row) => row.id === account.id);
+      if (!raw) return { ok: false, error: "账号已不在 store 里" };
+      const model = await warmModel();
+      if (!model) return { ok: false, error: "拿不到可用模型列表" };
+      try {
+        await lane.call(
+          "/chat/completions",
+          Buffer.from(
+            JSON.stringify({ model, messages: [{ role: "user", content: "ping" }], max_tokens: 1, stream: false }),
+          ),
+          { account: raw },
+        );
+        return { ok: true, detail: "chat" };
+      } catch (cause) {
+        return { ok: false, error: `${cause?.code ?? cause?.status ?? ""} ${cause?.message ?? cause}`.trim() };
+      }
+    }
+
+    const line = OPENAI_LINES.find((item) => item.id === account.line);
+    if (!line) return { ok: false, error: `未知线路 ${account.line}` };
+    if (!account.apiKey) return { ok: false, error: "没有 key" };
+
+    try {
+      const response = await fetch(`${String(line.apiBase).replace(/\/+$/, "")}/models`, {
+        headers: { Authorization: `Bearer ${account.apiKey}`, Accept: "application/json" },
+        signal: AbortSignal.timeout(20_000),
+      });
+      if (response.status === 401 || response.status === 403) {
+        return { ok: false, error: `HTTP ${response.status}` };
+      }
+      // 404/405 说明这个上游没有 /models，但 key 没被拒 —— 仍算活着
+      return { ok: true, detail: `HTTP ${response.status}` };
+    } catch (cause) {
+      return { ok: false, error: cause?.message ?? String(cause) };
+    }
+  };
 
   // 每条线一个熔断器：整条线上游挂了的时候，别让每个请求都等超时
   const breaker = createBreaker({
@@ -3572,6 +3677,49 @@ export function createGateway({ config, lane, store, scheduler, log = () => {} }
       row.assigned = Array.from(new Set([...(row.assigned ?? []), line]));
       writeDomainPool(process.cwd(), pool);
       return sendJson(res, 200, { ok: true, fqdn, assigned: row.assigned });
+    }
+
+    // ---------------------------------------------------------- 养号 / 保号
+    if (path === "/api/admin/warmup" && req.method === "GET") {
+      const config = readWarmupConfig(process.cwd());
+      const state = readWarmupState(process.cwd());
+      const accounts = collectWarmAccounts();
+      return sendJson(res, 200, {
+        ok: true,
+        ...summarizeWarmup({ accounts, policy: config.policy, state }),
+      });
+    }
+
+    if (path === "/api/admin/warmup/policy" && req.method === "POST") {
+      let body;
+      try {
+        body = await readJson(req);
+      } catch (cause) {
+        return fail(res, cause);
+      }
+      const saved = writeWarmupConfig(process.cwd(), body ?? {});
+      log("info", `养号策略已更新：阈值 ${saved.policy.idleDays} 天，每轮 ${saved.policy.maxPerRound} 个`);
+      return sendJson(res, 200, { ok: true, ...saved });
+    }
+
+    if (path === "/api/admin/warmup/run" && req.method === "POST") {
+      let body = {};
+      try {
+        body = await readJson(req);
+      } catch {
+        body = {};
+      }
+      const config = readWarmupConfig(process.cwd());
+      const dryRun = body.dryRun === true;
+      const result = await runWarmupRound({
+        repoRoot: process.cwd(),
+        accounts: collectWarmAccounts(),
+        policy: { ...config.policy, ...(body.policy ?? {}) },
+        probe: warmOne,
+        dryRun,
+      });
+      log("info", `养号一轮：计划 ${result.planned}，成功 ${result.ran}，失败 ${result.failed}${dryRun ? "（演练）" : ""}`);
+      return sendJson(res, 200, { ok: true, dryRun, ...result, state: undefined });
     }
 
     // ------------------------------------------- 线路比价（按每次成功成本排）

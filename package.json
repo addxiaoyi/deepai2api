@@ -128,7 +128,8 @@
     "test:sms1024": "python -m pytest tools/sms1024/tests --import-mode=importlib -q",
     "test:smscompat": "python -m pytest tools/smscompat/tests --import-mode=importlib -q",
     "test:smschain": "python -m pytest tools/smschain/tests --import-mode=importlib -q",
-    "test:route-score": "node --test tests/route-score.test.mjs"
+    "test:route-score": "node --test tests/route-score.test.mjs",
+    "test:warmup": "node --test tests/warmup.test.mjs"
   },
   "engines": {
     "node": ">=20"

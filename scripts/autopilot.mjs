@@ -543,6 +543,36 @@ async function probeKeys(config) {
 }
 
 /**
+ * 养号：让长期没动的号保持活跃，顺便提前发现失效的 key。
+ *
+ * 只调网关自己的接口 —— autopilot 是外部进程，不该知道各条线怎么调上游。
+ */
+async function warmAccounts(config) {
+  if (config.warmup === false) return { skipped: true };
+  if (dryRun) {
+    const preview = await api("/api/admin/warmup");
+    if (preview.status !== 200) return { skipped: true };
+    log(`[dry] 待养号 ${preview.body?.due ?? 0}/${preview.body?.total ?? 0} 个`);
+    return { due: preview.body?.due ?? 0, dry: true };
+  }
+
+  const run = await api("/api/admin/warmup/run", { method: "POST", body: {} });
+  if (run.status !== 200) {
+    await alert(config, "warn", "养号失败", `HTTP ${run.status}`);
+    return { ok: false, status: run.status };
+  }
+  if (run.body?.ran) log(`养号：成功 ${run.body.ran} 个，失败 ${run.body.failed} 个`);
+
+  // 连续失败的号要告警 —— 通常意味着 key 已失效
+  const summary = await api("/api/admin/warmup");
+  const suspicious = summary.body?.suspicious ?? 0;
+  if (suspicious > 0) {
+    await alert(config, "warn", "养号连续失败", `${suspicious} 个号连续失败，可能已失效，建议下线检查`);
+  }
+  return { ran: run.body?.ran ?? 0, failed: run.body?.failed ?? 0, suspicious };
+}
+
+/**
  * 令牌额度预警。
  *
  * 额度用尽后才 429 已经晚了 —— 用户那边是直接报错。这里在剩 10% 时先告警，
@@ -688,6 +718,7 @@ async function tick() {
   round.ohmy = await ensureOhmyCaptcha(config);
   round.pigeonw = await checkPigeonw(config);
   round.keyBudgets = await checkKeyBudgets(config);
+  round.warmup = await warmAccounts(config);
   round.pools = await replenish(config);
   round.rotate = rotateLogs(config);
   round.exports = cleanupExports(config);
@@ -712,6 +743,7 @@ async function tick() {
       `，导出清理 ${round.exports.removed ?? 0}` +
       `，缓存清理 ${round.profiles.removed ?? 0}` +
       `，打码 ${round.ohmy?.running ? "OK" : "停"}` +
+      `，养号 ${round.warmup?.ran ?? 0}` +
       `，data ${round.dataMb}MB`,
   );
   return round;
