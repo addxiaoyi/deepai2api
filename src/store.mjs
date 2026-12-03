@@ -9,6 +9,7 @@
 import { mkdirSync, readFileSync, renameSync, writeFileSync, existsSync, statSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { createHash, randomUUID } from "node:crypto";
+import { nextHealth } from "./health.mjs";
 
 import { withFileLock } from "./lock.mjs";
 
@@ -147,14 +148,22 @@ export class Store {
       account.promptTokens = (account.promptTokens ?? 0) + (usage.prompt_tokens ?? 0);
       account.completionTokens = (account.completionTokens ?? 0) + (usage.completion_tokens ?? 0);
     }
+
+    // 一次失败不再直接判死：按失败类型加权累计，连续多次才降级。
+    // 429 / 超时 / 5xx 只记 1 分；401/403 记 3 分。
+    const now = Date.now();
+    const next = nextHealth(account, { ok, error, now });
+    account.state = next.state;
+    account.strikes = next.strikes;
+    account.healthy = next.healthy;
+    account.lastError = next.lastError;
+    account.lastFailureKind = next.kind ?? null;
+
     if (ok) {
-      account.healthy = true;
-      account.lastError = null;
       account.cooldownUntil = 0;
     } else {
-      account.healthy = false;
-      account.lastError = String(error ?? "unknown").slice(0, 200);
-      account.cooldownUntil = cooldownMs > 0 ? Date.now() + cooldownMs : 0;
+      // 调用方显式要求的冷却（比如 Retry-After）取较大值
+      account.cooldownUntil = Math.max(next.cooldownUntil ?? 0, cooldownMs > 0 ? now + cooldownMs : 0);
     }
     // The scheduler reads health from memory, so a batched write is enough.
     this.save();
@@ -476,6 +485,11 @@ export function publicAccount(account) {
     source: account.source,
     linkedAt: account.linkedAt,
     healthy: account.healthy !== false,
+    // 健康阶梯：healthy / degraded / quarantined / retired
+    state: account.state ?? (account.healthy === false ? "quarantined" : "healthy"),
+    strikes: account.strikes ?? 0,
+    lastFailureKind: account.lastFailureKind ?? null,
+    retiredAt: account.retiredAt ?? null,
     lastError: account.lastError ?? null,
     lastUsedAt: account.lastUsedAt ?? null,
     requests: account.requests ?? 0,

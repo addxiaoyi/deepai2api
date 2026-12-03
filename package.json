@@ -129,7 +129,8 @@
     "test:smscompat": "python -m pytest tools/smscompat/tests --import-mode=importlib -q",
     "test:smschain": "python -m pytest tools/smschain/tests --import-mode=importlib -q",
     "test:route-score": "node --test tests/route-score.test.mjs",
-    "test:warmup": "node --test tests/warmup.test.mjs"
+    "test:warmup": "node --test tests/warmup.test.mjs",
+    "test:health": "node --test tests/health.test.mjs tests/store-health.test.mjs tests/lock.test.mjs"
   },
   "engines": {
     "node": ">=20"

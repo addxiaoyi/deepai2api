@@ -10,6 +10,8 @@
 //   429 / 5xx          -> transient, short cool-down
 //   session_busy       -> handled inside the lane (retry), never a failover
 
+import { selectionRank } from "./health.mjs";
+
 const STICKY_TTL_MS = 30 * 60 * 1000;
 const COOLDOWN_AUTH_MS = 10 * 60 * 1000;
 const COOLDOWN_TRANSIENT_MS = 45 * 1000;
@@ -51,7 +53,10 @@ export function makeScheduler({ store, now = () => Date.now() }) {
 
     const stickyKey = keyId ? `${keyId}|${model ?? ""}` : null;
     const pinned = stickyKey ? sticky.get(stickyKey) : null;
+    // 先按健康度（healthy → degraded），再按最久没用
     const ordered = [...usable].sort((a, b) => {
+      const rank = selectionRank(a) - selectionRank(b);
+      if (rank !== 0) return rank;
       const aUsed = Date.parse(a.lastUsedAt ?? 0) || 0;
       const bUsed = Date.parse(b.lastUsedAt ?? 0) || 0;
       return aUsed - bUsed;

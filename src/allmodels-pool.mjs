@@ -6,6 +6,7 @@
 // mode 0600 because it contains plaintext credentials.
 //
 // Schema: docs/ALLMODELS-POOL.md (`dcg.pool/allmodels@1`).
+import { writeFileAtomicSync } from "./atomic-write.mjs";
 import { existsSync, mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { createHash, randomUUID } from "node:crypto";
@@ -310,8 +311,14 @@ export class AllmodelsPool {
     this.state.updatedAt = new Date().toISOString();
     mkdirSync(dirname(this.path), { recursive: true });
     const locked = withFileLock(this.path, () => {
-      if (hashFile(this.path) !== this.writtenHash) {
-        const disk = readPoolFile(this.path);
+      // 一次读拿到 {hash, data}：分两次读会出现「哈希还是旧的、内容已经是新的」
+      const snapshot = readPoolSnapshot(this.path);
+      if (snapshot.hash !== this.writtenHash) {
+        if (snapshot.data === null && snapshot.exists) {
+          // 读不出来就别覆盖 —— 宁可这次失败，也不能把别人的账号抹掉
+          throw new Error(`池文件读不出来，拒绝覆盖：${this.path}`);
+        }
+        const disk = snapshot.data;
         if (disk) {
           this.state.accounts = mergePoolAccounts(
             this.state.accounts,
@@ -327,10 +334,8 @@ export class AllmodelsPool {
       this.applyTombstones();
       // ownedIds stays cumulative: a stale concurrent writer may drop our entries,
       // and the next merge must recognise them as ours instead of as deletions.
-      const tmp = `${this.path}.${randomUUID()}.tmp`;
       const bytes = JSON.stringify(this.toJSON(), null, 2);
-      writeFileSync(tmp, bytes, { mode: 0o600 });
-      renameSync(tmp, this.path);
+      writeFileAtomicSync(this.path, bytes);
       this.writtenAt = Date.now();
       this.writtenHash = createHash("sha1").update(bytes).digest("hex");
     }, { timeoutMs: POOL_LOCK_TIMEOUT_MS });
@@ -346,6 +351,22 @@ function mtimeOf(path) {
     return statSync(path).mtimeMs;
   } catch {
     return 0;
+  }
+}
+
+/** 一次读拿到内容、哈希、是否存在 —— 避免「哈希和内容不一致」的窗口。 */
+function readPoolSnapshot(path) {
+  try {
+    const bytes = readFileSync(path);
+    const hash = createHash("sha1").update(bytes).digest("hex");
+    try {
+      return { exists: true, hash, data: JSON.parse(bytes.toString("utf8")) };
+    } catch {
+      return { exists: true, hash, data: null };
+    }
+  } catch (error) {
+    if (error?.code === "ENOENT") return { exists: false, hash: "", data: null };
+    return { exists: true, hash: "", data: null };
   }
 }
 

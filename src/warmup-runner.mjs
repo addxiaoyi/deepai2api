@@ -12,6 +12,7 @@ import { readFileSync, writeFileSync, renameSync, mkdirSync, existsSync } from "
 import { dirname, join } from "node:path";
 
 import { applyWarmResult, normalizePolicy, planWarmup } from "./warmup.mjs";
+import { classifyFailure } from "./health.mjs";
 
 export function warmupStatePath(repoRoot) {
   return join(repoRoot, "data", "warmup-state.json");
@@ -74,11 +75,15 @@ export async function runWarmupRound({ repoRoot, accounts = [], policy = {}, pro
 
     const ok = outcome?.ok === true;
     results.push({ ...row, ok, detail: outcome?.detail ?? null, error: outcome?.error ?? null });
+    // 失败要分类：限流/超时不等于号死了
+    const classified = ok ? null : classifyFailure({ message: outcome?.error ?? "", status: outcome?.status, code: outcome?.code });
     nextState = applyWarmResult(nextState, {
       accountId: account.id,
       ok,
       at: new Date(now).toISOString(),
       error: outcome?.error ?? "",
+      weight: classified?.weight ?? 1,
+      kind: classified?.kind ?? "",
     });
   }
 

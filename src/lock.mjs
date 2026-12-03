@@ -52,13 +52,24 @@ export function withFileLock(target, fn, { timeoutMs = 5_000, staleMs = 30_000 }
           continue;
         }
       } catch {
-        // Unreadable lock file: it can only be a leftover of a crash.
+        // 读不出来**不等于**是崩溃残留：持有者刚 openSync 还没 writeSync 的那几微秒，
+        // 文件就是空的。以前这里直接 unlink，等于把一把活锁删了 —— 两个进程同时
+        // 进临界区，后写的那个把先写的账号覆盖掉（表现就是「20 个只剩 19 个」）。
+        // 只有文件确实够老才敢回收。
+        let age = Number.POSITIVE_INFINITY;
         try {
-          unlinkSync(lockPath);
+          age = Date.now() - statSync(lockPath).mtimeMs;
         } catch {
-          // someone else reclaimed it first
+          continue; // 文件已经没了，直接重试
         }
-        continue;
+        if (age > staleMs) {
+          try {
+            unlinkSync(lockPath);
+          } catch {
+            // someone else reclaimed it first
+          }
+          continue;
+        }
       }
       if (Date.now() >= deadline) return { ok: false, reason: "busy" };
       sleepSync(20);

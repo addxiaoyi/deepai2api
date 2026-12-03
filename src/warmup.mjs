@@ -149,7 +149,10 @@ export function planWarmup({ accounts = [], policy = DEFAULT_POLICY, state = {},
 }
 
 /** 记一次养号结果。返回新的 state 片段（不改入参）。 */
-export function applyWarmResult(state, { accountId, ok, at = new Date().toISOString(), error = "" } = {}) {
+export function applyWarmResult(
+  state,
+  { accountId, ok, at = new Date().toISOString(), error = "", weight = 1, kind = "" } = {},
+) {
   const next = {
     accounts: { ...(state?.accounts ?? {}) },
   };
@@ -161,9 +164,14 @@ export function applyWarmResult(state, { accountId, ok, at = new Date().toISOStr
     record.warmCount = (record.warmCount ?? 0) + 1;
     record.failStreak = 0;
     record.lastError = "";
+    record.lastFailureKind = "";
   } else {
-    record.failStreak = (record.failStreak ?? 0) + 1;
+    // 按失败类型加权：限流/超时/5xx 只记 1 分，401/403 记 3 分。
+    // 客户端错误（400/422）weight=0 —— 那是我们自己参数写错了，不该赖账号。
+    const step = Number.isFinite(Number(weight)) ? Math.max(0, Number(weight)) : 1;
+    record.failStreak = (record.failStreak ?? 0) + step;
     record.lastError = String(error).slice(0, 300);
+    record.lastFailureKind = String(kind || "").slice(0, 40);
   }
   next.accounts[accountId] = record;
   return next;

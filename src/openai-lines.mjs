@@ -6,6 +6,7 @@
 // 与 jev-ai 那条线的差别：这里假设上游是**纯 OpenAI 形状**（部分还带 Anthropic），
 // 所以反代不需要 shape 转换，只需要换 Key、轮询、故障切换，以及对聚合站做
 // `:free` / `-free` 模型的**同族回退**。
+import { nextHealth } from "./health.mjs";
 import { existsSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
 import { isNewerThan, withFileLock } from "./lock.mjs";
 
@@ -299,16 +300,26 @@ export class LinePool {
     if (!account) return null;
     account.requests = (account.requests ?? 0) + 1;
     account.lastUsedAt = new Date(now).toISOString();
+
+    // 和 store 同一套阶梯：429/超时/5xx 记 1 分，401/403 记 3 分，连续多次才降级
+    const next = nextHealth(account, { ok, error, now });
+    account.state = next.state;
+    account.strikes = next.strikes;
+    account.healthy = next.healthy;
+    account.lastError = next.lastError;
+    account.lastFailureKind = next.kind ?? null;
+    account.failures = next.strikes;
+
     if (ok) {
-      account.healthy = true;
-      account.failures = 0;
-      account.lastError = null;
       account.cooldownUntil = 0;
     } else {
-      account.failures = (account.failures ?? 0) + 1;
-      account.healthy = false;
-      account.lastError = String(error ?? "unknown").slice(0, 200);
-      account.cooldownUntil = cooldownMs > 0 ? now + cooldownMs : 0;
+      account.cooldownUntil = Math.max(next.cooldownUntil ?? 0, cooldownMs > 0 ? now + cooldownMs : 0);
+    }
+
+    // 真失效：从池里摘掉（不删记录 —— 要能查到为什么死的）
+    if (next.state === "retired" && account.status !== "retired") {
+      account.status = "retired";
+      account.retiredAt = new Date(now).toISOString();
     }
     this.save();
     return account;
