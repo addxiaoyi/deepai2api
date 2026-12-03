@@ -195,8 +195,32 @@ def build_provider(
     country: str = "",
     base: str = "",
     transport: Any = None,
+    chain: list[dict[str, Any]] | None = None,
 ) -> SmsProvider:
-    """按名字造 provider；key 缺了直接给明确错误。"""
+    """按名字造 provider；key 缺了直接给明确错误。
+
+    `chain` 给了就造一条链（主力 + 备用），拿不到号自动换下一家。
+    """
+    if chain:
+        import pathlib as _pl
+        import sys as _sys
+
+        _pkg = _pl.Path(__file__).resolve().parents[2] / "smschain"
+        if _pkg.is_dir() and str(_pkg) not in _sys.path:
+            _sys.path.insert(0, str(_pkg))
+        from smschain import build_chain
+
+        def factory(pname: str, entry: dict[str, Any]) -> SmsProvider:
+            return build_provider(
+                pname,
+                api_key=str(entry.get("api_key") or ""),
+                country=str(entry.get("country") or ""),
+                base=str(entry.get("base") or ""),
+                transport=transport,
+            )
+
+        return build_chain(chain, factory)
+
     provider = (name or "manual").strip().lower()
     if provider in ("manual", "none", ""):
         return ManualProvider(number=number, code=code)

@@ -84,7 +84,7 @@ import { QUADCODE_LINE } from "./quadcode-pool.mjs";
 import { LINE_DOCS, describeLine, docsOf } from "./line-docs.mjs";
 import { readinessReport, readMailConfig, readCaptchaConfig } from "./register-readiness.mjs";
 import { LINE_MAIL_POLICY, mailPolicySummary, mailFitsLine } from "./line-mail.mjs";
-import { readSmsConfig, smsBalance, SMS_PROVIDERS } from "./smshub.mjs";
+import { readSmsConfig, smsBalance, SMS_PROVIDERS, writeSmsChain } from "./smshub.mjs";
 import {
   TransfurClient,
   TransfurError,
@@ -3571,6 +3571,47 @@ export function createGateway({ config, lane, store, scheduler, log = () => {} }
       row.assigned = Array.from(new Set([...(row.assigned ?? []), line]));
       writeDomainPool(process.cwd(), pool);
       return sendJson(res, 200, { ok: true, fqdn, assigned: row.assigned });
+    }
+
+    // ------------------------------------------------------ 短信通道链（主备）
+    if (path === "/api/admin/smshub/chain" && req.method === "GET") {
+      const sms = readSmsConfig(process.cwd());
+      return sendJson(res, 200, {
+        ok: true,
+        configured: sms.configured,
+        chainLength: sms.chainLength,
+        usableCount: sms.usableCount,
+        providers: sms.providers,
+        // 可选的全部平台，面板下拉用
+        catalog: Object.entries(SMS_PROVIDERS).map(([id, meta]) => ({
+          id,
+          label: meta.label,
+          fields: meta.fields ?? [],
+          presets: meta.presets ?? null,
+        })),
+      });
+    }
+
+    if (path === "/api/admin/smshub/chain" && (req.method === "PUT" || req.method === "POST")) {
+      let body;
+      try {
+        body = await readJson(req);
+      } catch (cause) {
+        return fail(res, cause);
+      }
+      const rows = Array.isArray(body?.providers) ? body.providers : [];
+      if (!rows.length) {
+        return sendJson(res, 400, errorBody("至少要有一个通道。", "invalid_request_error", "empty_chain"));
+      }
+      const saved = writeSmsChain(process.cwd(), rows);
+      const sms = readSmsConfig(process.cwd());
+      log("info", `短信通道链已更新：${sms.providers.map((row) => row.provider).join(" → ") || "(空)"}`);
+      return sendJson(res, 200, {
+        ok: true,
+        saved: saved.providers.length,
+        configured: sms.configured,
+        providers: sms.providers,
+      });
     }
 
     // ------------------------------------------------- 短信通道覆盖度（智能化）

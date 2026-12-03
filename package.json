@@ -28,7 +28,7 @@
     "loop": "node scripts/check-loop.mjs",
     "test:gabai": "node --test tests/gabai-routes.test.mjs",
     "test:loop": "node scripts/check-loop.mjs && node --test tests/cleverai-pool.test.mjs tests/cleverai-routes.test.mjs tests/gabai-routes.test.mjs tests/proxyscrape-pool.test.mjs tests/proxyscrape-routes.test.mjs tests/proxy-export.test.mjs tests/jevai-pool.test.mjs tests/jevai-routes.test.mjs tests/line-candidates.test.mjs tests/openai-lines.test.mjs tests/lines-routes.test.mjs tests/registrar-routes.test.mjs tests/captcha.test.mjs tests/verify-lines.test.mjs tests/pending-config.test.mjs tests/amd-routes.test.mjs tests/amd-study.test.mjs tests/amd-exam.test.mjs tests/amd-vouchers.test.mjs tests/deepai-social.test.mjs tests/quickwork.test.mjs tests/introspect.test.mjs tests/introspect-registrar.test.mjs tests/introspect-routes.test.mjs",
-    "test:workers": "python -m pytest tools/linekit/tests tools/cleverai-reg/tests tools/gabai-reg/tests tools/zo-reg/tests tools/allmodels-reg/tests tools/novita-reg/tests tools/wavespeed-reg/tests tools/blackbox-reg/tests tools/poe-reg/tests tools/deepai-reg/tests tools/moonai-reg/tests tools/proxyscrape-reg/tests tools/jevai-reg/tests tools/agnes-reg/tests tools/cerebras-reg/tests tools/opencode-zen-reg/tests tools/requesty-reg/tests tools/unorouter-reg/tests tools/pollinations-reg/tests tools/giteeai-reg/tests tools/amd-reg/tests tools/apple-reg/tests tools/quickwork-reg/tests tools/aws-reg/tests tools/kilo-reg/tests tools/sms1024/tests tools/smscompat/tests tools/mailhub/tests tools/captchahub/tests tools/keyreg/tests tools/protoreg/tests tools/quadcode-reg/tests tools/revcache/tests --import-mode=importlib -q",
+    "test:workers": "python -m pytest tools/linekit/tests tools/cleverai-reg/tests tools/gabai-reg/tests tools/zo-reg/tests tools/allmodels-reg/tests tools/novita-reg/tests tools/wavespeed-reg/tests tools/blackbox-reg/tests tools/poe-reg/tests tools/deepai-reg/tests tools/moonai-reg/tests tools/proxyscrape-reg/tests tools/jevai-reg/tests tools/agnes-reg/tests tools/cerebras-reg/tests tools/opencode-zen-reg/tests tools/requesty-reg/tests tools/unorouter-reg/tests tools/pollinations-reg/tests tools/giteeai-reg/tests tools/amd-reg/tests tools/apple-reg/tests tools/quickwork-reg/tests tools/aws-reg/tests tools/kilo-reg/tests tools/sms1024/tests tools/smscompat/tests tools/smschain/tests tools/mailhub/tests tools/captchahub/tests tools/keyreg/tests tools/protoreg/tests tools/quadcode-reg/tests tools/revcache/tests --import-mode=importlib -q",
     "test:all": "npm run loop && npm run test:loop && npm run test:fork && npm run test:workers && node tests/e2e.mjs && npm run test:providers",
     "test:fork": "node --test tests/fork-pools-surface.test.mjs tests/moonai-fork-surface.test.mjs",
     "proxyscrape": "node src/proxyscrape-cli.mjs",
@@ -126,7 +126,8 @@
     "test:pricing": "node --test tests/pricing.test.mjs tests/store-quota.test.mjs",
     "test:billing": "node --test tests/sse-usage.test.mjs tests/usage-log.test.mjs tests/pricing.test.mjs",
     "test:sms1024": "python -m pytest tools/sms1024/tests --import-mode=importlib -q",
-    "test:smscompat": "python -m pytest tools/smscompat/tests --import-mode=importlib -q"
+    "test:smscompat": "python -m pytest tools/smscompat/tests --import-mode=importlib -q",
+    "test:smschain": "python -m pytest tools/smschain/tests --import-mode=importlib -q"
   },
   "engines": {
     "node": ">=20"

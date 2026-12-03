@@ -6,8 +6,8 @@
 // 注意：注册机是 Python 子进程，读的是环境变量。所以这里的配置会被
 // `applySmsEnv()` 转成环境变量，在 spawn 时注进去——不用改各线 CLI。
 
-import { existsSync, readFileSync } from "node:fs";
-import { join } from "node:path";
+import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
 
 export const SMS_PROVIDERS = {
   "5sim": {
@@ -120,6 +120,54 @@ export const SMS_PROVIDERS = {
   },
 };
 
+/**
+ * 把配置文件规整成有序的通道列表。
+ *
+ * 两种写法都认：
+ *   旧：{ provider, api_key, base, country }          → 单通道
+ *   新：{ providers: [{provider, api_key, ...}, ...] } → 主力 + 备用（顺序即优先级）
+ *
+ * 混着写也行：providers 在前，顶层单条当兜底。
+ */
+export function normalizeSmsChain(file) {
+  const rows = [];
+  if (Array.isArray(file?.providers)) {
+    for (const row of file.providers) {
+      if (row && typeof row === "object" && String(row.provider ?? "").trim()) rows.push({ ...row });
+    }
+  }
+  const single = String(file?.provider ?? "").trim();
+  if (single && !rows.some((row) => String(row.provider).trim() === single)) {
+    rows.push({
+      provider: single,
+      api_key: file?.api_key,
+      base: file?.base,
+      country: file?.country,
+      operator: file?.operator,
+      phone: file?.phone,
+    });
+  }
+  return rows;
+}
+
+function sanitizeChainRow(row, index) {
+  const provider = String(row.provider ?? "").trim();
+  const known = Boolean(SMS_PROVIDERS[provider]);
+  return {
+    index,
+    provider,
+    label: SMS_PROVIDERS[provider]?.label ?? provider,
+    known,
+    hasKey: Boolean(row.api_key),
+    keyPreview: row.api_key ? `${String(row.api_key).slice(0, 4)}***` : null,
+    base: row.base ?? null,
+    country: row.country ?? null,
+    phone: row.phone ? `${String(row.phone).slice(0, 3)}****${String(row.phone).slice(-3)}` : null,
+    // manual 只认 phone，别的只认 api_key
+    ready: provider === "manual" ? Boolean(row.phone) : Boolean(row.api_key),
+  };
+}
+
 /** 读 data/smshub.json。 */
 export function readSmsConfig(repoRoot) {
   const path = join(repoRoot, "data", "smshub.json");
@@ -131,24 +179,55 @@ export function readSmsConfig(repoRoot) {
       file = null;
     }
   }
-  const provider = String(file?.provider ?? "").trim();
-  const known = Boolean(SMS_PROVIDERS[provider]);
-  const configured = provider === "manual" ? Boolean(file?.phone) : Boolean(file?.api_key);
+  const chain = normalizeSmsChain(file);
+  const rows = chain.map(sanitizeChainRow);
+  const usable = rows.filter((row) => row.ready && row.known);
+  const primary = rows[0] ?? null;
   return {
     path,
     present: existsSync(path),
-    provider: provider || null,
-    known,
-    configured: known && configured,
+    provider: primary?.provider ?? null,
+    known: primary?.known ?? false,
+    // 只要链里有一条能用，就算配好了
+    configured: usable.length > 0,
+    providers: rows,
+    chainLength: rows.length,
+    usableCount: usable.length,
     detail: {
-      hasKey: Boolean(file?.api_key),
-      keyPreview: file?.api_key ? `${String(file.api_key).slice(0, 4)}***` : null,
-      base: file?.base ?? null,
-      country: file?.country ?? null,
-      operator: file?.operator ?? null,
-      phone: file?.phone ? `${String(file.phone).slice(0, 3)}****${String(file.phone).slice(-3)}` : null,
+      hasKey: primary?.hasKey ?? false,
+      keyPreview: primary?.keyPreview ?? null,
+      base: primary?.base ?? null,
+      country: primary?.country ?? null,
+      phone: primary?.phone ?? null,
     },
   };
+}
+
+/**
+ * 写通道链（面板用）。
+ *
+ * 只接受已知 provider；未知的留着但标记 —— 让人能先填后改，不至于整份配置被拒。
+ */
+export function writeSmsChain(repoRoot, rows) {
+  const path = join(repoRoot, "data", "smshub.json");
+  const clean = [];
+  for (const row of Array.isArray(rows) ? rows : []) {
+    const provider = String(row?.provider ?? "").trim();
+    if (!provider) continue;
+    const entry = { provider };
+    if (row.api_key) entry.api_key = String(row.api_key);
+    if (row.base) entry.base = String(row.base);
+    if (row.country) entry.country = String(row.country);
+    if (row.operator) entry.operator = String(row.operator);
+    if (row.phone) entry.phone = String(row.phone);
+    clean.push(entry);
+  }
+  const next = { providers: clean };
+  mkdirSync(dirname(path), { recursive: true });
+  const tmp = `${path}.${process.pid}.tmp`;
+  writeFileSync(tmp, JSON.stringify(next, null, 2), { mode: 0o600 });
+  renameSync(tmp, path);
+  return { providers: clean };
 }
 
 /**
@@ -167,7 +246,20 @@ export function applySmsEnv(config, base = process.env, repoRoot = process.cwd()
   } catch {
     raw = {};
   }
+  // 链：按顺序，第一家用完再用第二家。注册机读 *_SMS_CHAIN（JSON 数组）。
+  const chain = normalizeSmsChain(raw)
+    .filter((row) => (String(row.provider) === "manual" ? row.phone : row.api_key))
+    .map((row) => ({
+      provider: String(row.provider).trim(),
+      ...(row.api_key ? { api_key: row.api_key } : {}),
+      ...(row.base ? { base: row.base } : {}),
+      ...(row.country ? { country: row.country } : {}),
+      ...(row.phone ? { phone: row.phone } : {}),
+    }));
+  const chainJson = chain.length > 1 ? JSON.stringify(chain) : "";
+
   for (const line of ["APPLE", "POE", "AWS", "AMD"]) {
+    if (chainJson) env[`${line}_SMS_CHAIN`] = chainJson;
     env[`${line}_SMS_PROVIDER`] = config.provider;
     if (raw.api_key) {
       env[`${line}_SMS_API_KEY`] = raw.api_key;

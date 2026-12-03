@@ -22,6 +22,19 @@ from . import apple as apple_api
 from . import totp as totp_mod
 from .errors import AppleError
 from .store import Store
+import os
+
+
+def _sms_chain() -> list[dict]:
+    """从 APPLE_SMS_CHAIN 读短信通道链（JSON 数组）。"""
+    raw = os.environ.get("APPLE_SMS_CHAIN", "").strip()
+    if not raw:
+        return []
+    try:
+        rows = json.loads(raw)
+    except ValueError:
+        return []
+    return [row for row in rows if isinstance(row, dict) and row.get("provider")]
 
 
 def _emit(event: dict[str, Any]) -> None:
@@ -229,6 +242,7 @@ def cmd_signup(args: argparse.Namespace) -> int:
             code=args.phone_code or "",
             country=args.sms_country or "",
             base=getattr(args, "sms_base", "") or "",
+            chain=_sms_chain(),
         )
         sms_ready = True
     except sms_api.SmsError as exc:

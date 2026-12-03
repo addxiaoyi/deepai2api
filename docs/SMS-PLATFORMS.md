@@ -164,11 +164,80 @@ python -m apple_reg register --sms-provider grizzlysms --sms-key ... --sms-base 
 npm run test:smscompat
 ```
 
-## 八、下一步
+## 八、多通道并存（主力 + 备用）
+
+原来 `smshub.json` 只能填一个 provider —— 那家挂了，整条注册链就停。现在支持有序链：
+
+```json
+{
+  "providers": [
+    { "provider": "sms-activate-compat", "api_key": "k1", "base": "https://api.grizzlysms.com", "country": "0" },
+    { "provider": "1024sms", "api_key": "k2", "country": "usa" },
+    { "provider": "5sim", "api_key": "k3", "operator": "any" }
+  ]
+}
+```
+
+顺序就是优先级。旧的单条格式仍然能读（`{ provider, api_key, ... }`），两种混写也行。
+
+### 换平台发生在哪一步
+
+**只在拿号（acquire）阶段换**。号码一旦拿到，验证码就在那家平台上，不能中途搬家。
+
+```
+acquire():
+  按顺序试 →
+    1024sms 失败（NO_NUMBERS） → 自动换 grizzlysms
+      grizzlysms 失败（NO_KEY） → 自动换 5sim
+        5sim 成功 → 记住它，下次先用
+  全失败 → 抛 ChainError，把每家的原因都带上
+```
+
+### 三个行为
+
+| 行为 | 为什么 |
+| --- | --- |
+| **sticky** | 成功过的那家优先。否则每个号都从链头重试，白白多打几次失败的接口 |
+| **冷却** | 连续失败 2 次 → 冷却 120 秒，期间排到最后。避免一直撞已经挂掉的平台 |
+| **冷却中的排最后而不是剔除** | 全都冷却时还得有人干活，不能直接没得用 |
+
+### 接口
+
+```bash
+GET /api/admin/smshub/chain          # 当前链 + 可选的平台目录
+PUT /api/admin/smshub/chain          # 整条覆盖
+```
+
+```json
+{
+  "configured": true,
+  "chainLength": 3,
+  "usableCount": 2,
+  "providers": [
+    { "index": 0, "provider": "sms-activate-compat", "ready": true, "base": "https://api.grizzlysms.com" },
+    { "index": 1, "provider": "1024sms", "ready": true }
+  ],
+  "catalog": [
+    { "id": "1024sms", "label": "1024sms.com（短效接码）", "fields": ["api_key", "country", "service"] },
+    { "id": "sms-activate-compat", "label": "…", "presets": { "grizzlysms": "https://api.grizzlysms.com" } }
+  ]
+}
+```
+
+`catalog` 里的 `presets` 是给面板下拉用的 —— 选 grizzlysms 就自动填 base，不用手打。
+
+### 环境变量
+
+`applySmsEnv` 会把链序列化成 `APPLE_SMS_CHAIN` / `POE_SMS_CHAIN` / `AWS_SMS_CHAIN`（JSON 数组）。
+单通道时不发这个变量（走原来的 `*_SMS_PROVIDER` + `*_SMS_API_KEY`，保持兼容）。
+
+注册机侧 `build_provider(..., chain=[...])` 会造一个 `ProviderChain`，
+`acquire / wait_code / release` 都按 handle 路由回原来那家。
+
+## 九、下一步
 
 | 项 | 说明 |
 | --- | --- |
-| **多 provider 并存** | 现在 `smshub.json` 只能一个 provider。应该改成「主力 + 备用」，主力失败自动换备用 |
 | **按成功率选平台** | grizzly / 1024sms 都返回成功率，可以按「价格 × 成功率」排序 |
 | **长效接码** | 1024SMS 的 `/long/*`，适合要保号的场景 |
 | **价格快照** | 定时抓各平台价格存下来，面板上看趋势 |
