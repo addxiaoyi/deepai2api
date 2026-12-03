@@ -543,6 +543,50 @@ async function probeKeys(config) {
 }
 
 /**
+ * 令牌额度预警。
+ *
+ * 额度用尽后才 429 已经晚了 —— 用户那边是直接报错。这里在剩 10% 时先告警，
+ * 让人有时间续额度。
+ */
+async function checkKeyBudgets(config) {
+  const ratio = Number(config.keyBudgetWarnRatio ?? 0.1);
+  if (!(ratio > 0)) return { skipped: true };
+
+  const snapshot = await api("/api/admin/keys");
+  if (snapshot.status !== 200 || !Array.isArray(snapshot.body?.keys)) {
+    return { skipped: true, reason: `HTTP ${snapshot.status}` };
+  }
+
+  const warnings = [];
+  for (const key of snapshot.body.keys) {
+    if (key.revoked) continue;
+    const label = key.label || key.prefix || key.id;
+
+    if (typeof key.remainingUSD === "number" && key.limits?.budgetUSD > 0) {
+      if (key.remainingUSD <= key.limits.budgetUSD * ratio) {
+        warnings.push(`${label}: 预算剩 $${key.remainingUSD}/$${key.limits.budgetUSD}`);
+      }
+    }
+    if (typeof key.remainingTokens === "number" && key.limits?.totalTokens > 0) {
+      if (key.remainingTokens <= key.limits.totalTokens * ratio) {
+        warnings.push(`${label}: token 剩 ${key.remainingTokens}/${key.limits.totalTokens}`);
+      }
+    }
+    if (key.limits?.totalRequests > 0) {
+      const remaining = key.limits.totalRequests - (key.requests ?? 0);
+      if (remaining <= key.limits.totalRequests * ratio) {
+        warnings.push(`${label}: 次数剩 ${remaining}/${key.limits.totalRequests}`);
+      }
+    }
+  }
+
+  if (warnings.length) {
+    await alert(config, "warn", "令牌额度即将用尽", warnings.join("；"));
+  }
+  return { checked: snapshot.body.keys.length, warnings: warnings.length };
+}
+
+/**
  * Pigeonw 是付费备用通道：只关心两件事 —— 配额快用完没、通了没。
  * 没配令牌就直接跳过（大多数人不一定买）。
  */
@@ -643,6 +687,7 @@ async function tick() {
   round.domains = await checkDomains(config);
   round.ohmy = await ensureOhmyCaptcha(config);
   round.pigeonw = await checkPigeonw(config);
+  round.keyBudgets = await checkKeyBudgets(config);
   round.pools = await replenish(config);
   round.rotate = rotateLogs(config);
   round.exports = cleanupExports(config);

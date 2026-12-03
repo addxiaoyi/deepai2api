@@ -235,6 +235,15 @@ export class Store {
     if (limits.expiresAt && Date.parse(limits.expiresAt) <= now) {
       return { allowed: false, reason: "expired", expiresAt: limits.expiresAt };
     }
+    // 预算（USD）
+    if (limits.budgetUSD > 0 && (key.spentUSD ?? 0) >= limits.budgetUSD) {
+      return {
+        allowed: false,
+        reason: "budget_exhausted",
+        used: Number((key.spentUSD ?? 0).toFixed(4)),
+        limit: limits.budgetUSD,
+      };
+    }
     // 累计请求数（最可靠的一种额度）
     if (limits.totalRequests > 0 && (key.requests ?? 0) >= limits.totalRequests) {
       return { allowed: false, reason: "quota_exhausted", used: key.requests ?? 0, limit: limits.totalRequests };
@@ -283,14 +292,16 @@ export class Store {
    * 和 touchKey 分开：touchKey 在请求**前**判额度，那时还不知道这次会用多少；
    * 用量要等上游返回 usage 才有。写盘走 save()（合并写），不会每个请求都 fsync。
    */
-  recordKeyUsage(id, { promptTokens = 0, completionTokens = 0 } = {}) {
+  recordKeyUsage(id, { promptTokens = 0, completionTokens = 0, costUSD = 0 } = {}) {
     const key = this.findKeyById(id);
     if (!key) return false;
     const prompt = Math.max(0, Number(promptTokens) || 0);
     const completion = Math.max(0, Number(completionTokens) || 0);
-    if (!prompt && !completion) return false;
+    const cost = Math.max(0, Number(costUSD) || 0);
+    if (!prompt && !completion && !cost) return false;
     key.promptTokens = (key.promptTokens ?? 0) + prompt;
     key.completionTokens = (key.completionTokens ?? 0) + completion;
+    if (cost) key.spentUSD = Number(((key.spentUSD ?? 0) + cost).toFixed(6));
     this.save();
     return true;
   }
@@ -408,6 +419,8 @@ function normalizeLimits(limits) {
     concurrent: Number.isFinite(Number(value.concurrent)) ? Math.max(0, Number(value.concurrent)) : 0,
     // 累计请求数上限（0 = 不限）。不依赖上游返回 usage，最可靠。
     totalRequests: Number.isFinite(Number(value.totalRequests)) ? Math.max(0, Number(value.totalRequests)) : 0,
+    // 预算（USD）。按 data/pricing.json 的价目折算，0 = 不限。
+    budgetUSD: Number.isFinite(Number(value.budgetUSD)) ? Math.max(0, Number(value.budgetUSD)) : 0,
     // 累计 token 上限（0 = 不限）。只有上游返回 usage 时才计得准。
     totalTokens: Number.isFinite(Number(value.totalTokens)) ? Math.max(0, Number(value.totalTokens)) : 0,
     // 过期时间（null = 永久）
@@ -443,6 +456,12 @@ function publicKey(key) {
       if (!limits.totalTokens) return null;
       const used = (key.promptTokens ?? 0) + (key.completionTokens ?? 0);
       return Math.max(0, limits.totalTokens - used);
+    })(),
+    spentUSD: Number((key.spentUSD ?? 0).toFixed(4)),
+    remainingUSD: (() => {
+      const limits = normalizeLimits(key.limits);
+      if (!limits.budgetUSD) return null;
+      return Number(Math.max(0, limits.budgetUSD - (key.spentUSD ?? 0)).toFixed(4));
     })(),
   };
 }

@@ -142,3 +142,38 @@ test("额度用尽后还能读出来（不会消失）", () => {
   assert.ok(found, "额度用尽不等于删号");
   assert.equal(found.requests, 1);
 });
+
+
+test("budgetUSD 用满后拒绝", () => {
+  const store = makeStore();
+  const key = mint(store, { budgetUSD: 1 });
+  assert.equal(store.touchKey(key.id).allowed, true);
+  store.recordKeyUsage(key.id, { promptTokens: 1e6, completionTokens: 0, costUSD: 1 });
+  const verdict = store.touchKey(key.id);
+  assert.equal(verdict.allowed, false);
+  assert.equal(verdict.reason, "budget_exhausted");
+  assert.equal(verdict.limit, 1);
+});
+
+test("recordKeyUsage 累加 costUSD", () => {
+  const store = makeStore();
+  const key = mint(store, { budgetUSD: 10 });
+  store.recordKeyUsage(key.id, { costUSD: 0.25 });
+  store.recordKeyUsage(key.id, { costUSD: 0.75 });
+  const found = store.listKeys().find((row) => row.id === key.id);
+  assert.equal(found.spentUSD, 1);
+  assert.equal(found.remainingUSD, 9);
+});
+
+test("只有 cost 没有 token 也要记", () => {
+  const store = makeStore();
+  const key = mint(store);
+  assert.equal(store.recordKeyUsage(key.id, { costUSD: 0.01 }), true);
+  assert.equal(store.listKeys().find((row) => row.id === key.id).spentUSD, 0.01);
+});
+
+test("不限预算时 remainingUSD 是 null", () => {
+  const store = makeStore();
+  const key = mint(store);
+  assert.equal(store.listKeys().find((row) => row.id === key.id).remainingUSD, null);
+});

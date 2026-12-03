@@ -26,6 +26,7 @@ import {
   writeConfig as writeOhmyConfig,
 } from "./ohmycaptcha.mjs";
 import { appendUsage, rotateUsageLog, summarizeUsage, tailUsage } from "./usage-log.mjs";
+import { costOf, readPricing, summarizePricing, writePricing } from "./pricing.mjs";
 import { createBreaker } from "./circuit.mjs";
 import {
   readPigeonwConfig,
@@ -780,6 +781,8 @@ export function createGateway({ config, lane, store, scheduler, log = () => {} }
         ? "该 Key 触发每分钟调用上限。"
         : verdict.reason === "expired"
           ? `该 Key 已于 ${verdict.expiresAt} 过期。`
+          : verdict.reason === "budget_exhausted"
+            ? `该 Key 预算已用尽（$${verdict.used}/$${verdict.limit}）。`
           : verdict.reason === "quota_exhausted"
             ? `该 Key 额度已用尽（${verdict.used}/${verdict.limit}）。`
             : verdict.reason === "model_not_allowed"
@@ -877,8 +880,30 @@ export function createGateway({ config, lane, store, scheduler, log = () => {} }
 
   /* ------------------------------------------------------------------ relay */
 
-  async function relay(res, upstream, extraHeaders = {}) {
+  async function relay(res, upstream, extraHeaders = {}, onUsage = null) {
     const contentType = upstream.headers.get("content-type") ?? "application/json";
+
+    // 非流式 JSON：先读下来，把 usage 抠出来（用于计费），再原样发回去。
+    // 流式不这么做 —— 会把 SSE 缓冲住，等于把流式变成非流式。
+    if (onUsage && contentType.includes("application/json") && upstream.body) {
+      const text = await upstream.text();
+      let parsed = null;
+      try {
+        parsed = JSON.parse(text);
+      } catch {
+        parsed = null;
+      }
+      if (parsed?.usage) onUsage(parsed.usage);
+      const headers = {
+        "Content-Type": contentType,
+        "Cache-Control": "no-store",
+        "Content-Length": String(Buffer.byteLength(text)),
+        ...extraHeaders,
+      };
+      res.writeHead(upstream.status, headers);
+      res.end(text);
+      return;
+    }
     const headers = {
       "Content-Type": contentType,
       "Cache-Control": "no-store",
@@ -985,11 +1010,33 @@ export function createGateway({ config, lane, store, scheduler, log = () => {} }
     }
 
     const contentType = result.upstream.headers.get("content-type") ?? "application/json";
-    if (payload.stream === true || contentType.includes("text/event-stream")) stats.streams++;
-    await relay(res, result.upstream, {
-      ...(resolved.fallback ? { "X-Gateway-Model-Fallback": resolved.model } : {}),
-      "X-Gateway-Account": String(result.account.id),
-    });
+    const streaming = payload.stream === true || contentType.includes("text/event-stream");
+    if (streaming) stats.streams++;
+    req.wasStream = streaming;
+
+    await relay(
+      res,
+      result.upstream,
+      {
+        ...(resolved.fallback ? { "X-Gateway-Model-Fallback": resolved.model } : {}),
+        "X-Gateway-Account": String(result.account.id),
+      },
+      (usage) => {
+        // 上游给了 usage 才有得算；流式一般没有，记 0
+        const promptTokens = Number(usage?.prompt_tokens ?? 0);
+        const completionTokens = Number(usage?.completion_tokens ?? 0);
+        if (!promptTokens && !completionTokens) return;
+        const costUSD = costOf(readPricing(process.cwd()), {
+          model: resolved.model,
+          promptTokens,
+          completionTokens,
+        });
+        req.usageTokens = { promptTokens, completionTokens, costUSD };
+        if (auth.kind === "key" && auth.keyId) {
+          store.recordKeyUsage(auth.keyId, { promptTokens, completionTokens, costUSD });
+        }
+      },
+    );
   }
 
   /* ------------------------------------------------------------- completion */
@@ -2385,7 +2432,51 @@ export function createGateway({ config, lane, store, scheduler, log = () => {} }
       });
     }
 
-    /* --------------------------------------------- 用量审计 / 熔断（闭环） */
+    /* ------------------------------------------------------ 价格表 pricing */
+    if (path === "/api/admin/pricing" && req.method === "GET") {
+      const pricing = readPricing(process.cwd());
+      return sendJson(res, 200, { ok: true, ...summarizePricing(pricing), raw: pricing.models });
+    }
+
+    if (path === "/api/admin/pricing" && req.method === "POST") {
+      let body;
+      try {
+        body = await readJson(req);
+      } catch (cause) {
+        return fail(res, cause);
+      }
+      // 只接受 { models: { pattern: {input, output} } }
+      if (!body || typeof body.models !== "object" || Array.isArray(body.models)) {
+        return sendJson(res, 400, errorBody("要 { models: { \"gpt-\": {input, output} } }。", "invalid_request_error", "bad_pricing"));
+      }
+      const clean = {};
+      for (const [pattern, price] of Object.entries(body.models)) {
+        if (!pattern || typeof price !== "object" || price === null) continue;
+        clean[String(pattern)] = {
+          input: Math.max(0, Number(price.input) || 0),
+          output: Math.max(0, Number(price.output) || 0),
+        };
+      }
+      const saved = writePricing(process.cwd(), { models: clean });
+      return sendJson(res, 200, { ok: true, ...summarizePricing(saved) });
+    }
+
+    if (path === "/api/admin/pricing/quote" && req.method === "POST") {
+      let body;
+      try {
+        body = await readJson(req);
+      } catch (cause) {
+        return fail(res, cause);
+      }
+      const cost = costOf(readPricing(process.cwd()), {
+        model: String(body.model ?? ""),
+        promptTokens: Number(body.promptTokens ?? 0),
+        completionTokens: Number(body.completionTokens ?? 0),
+      });
+      return sendJson(res, 200, { ok: true, costUSD: cost });
+    }
+
+    /* --------------------------------------------- 用量审计 / 熔断（闭环） */    /* --------------------------------------------- 用量审计 / 熔断（闭环） */
     if (path === "/api/admin/usage" && req.method === "GET") {
       const limit = Math.min(2000, Math.max(1, Number(params.get("limit") ?? 200)));
       return sendJson(res, 200, { ok: true, entries: tailUsage(process.cwd(), { limit }) });
@@ -4113,6 +4204,9 @@ export function createGateway({ config, lane, store, scheduler, log = () => {} }
             status: res.statusCode,
             ms: elapsed,
             stream: req.wasStream === true,
+            promptTokens: req.usageTokens?.promptTokens ?? 0,
+            completionTokens: req.usageTokens?.completionTokens ?? 0,
+            costUSD: req.usageTokens?.costUSD ?? 0,
           });
           // 超过阈值顺手轮转，别让单个文件无限长
           if (Math.random() < 0.01) rotateUsageLog(process.cwd(), { maxMb: Number(config.usageLogMaxMb ?? 64) });

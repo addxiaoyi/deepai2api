@@ -122,7 +122,8 @@
     "test:pigeonw": "node --test tests/pigeonw.test.mjs && python -m pytest tools/captchahub/tests/test_pigeonw.py -q",
     "vlm": "node scripts/local-vlm.mjs",
     "test:vlm": "node --test tests/local-vlm.test.mjs",
-    "test:loop-closure": "node --test tests/store-quota.test.mjs tests/usage-log.test.mjs tests/circuit.test.mjs"
+    "test:loop-closure": "node --test tests/store-quota.test.mjs tests/usage-log.test.mjs tests/circuit.test.mjs",
+    "test:pricing": "node --test tests/pricing.test.mjs tests/store-quota.test.mjs"
   },
   "engines": {
     "node": ">=20"
