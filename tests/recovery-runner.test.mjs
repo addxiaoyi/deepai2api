@@ -11,6 +11,7 @@ import {
   readRecoveryState,
   recoveredFields,
   recoveryStatePath,
+  runProbationRound,
   runRecoveryRound,
   writeRecoveryState,
 } from "../src/recovery-runner.mjs";
@@ -158,17 +159,106 @@ test("没有该恢复的就不写文件", async () => {
   assert.throws(() => readFileSync(recoveryStatePath(root), "utf8"));
 });
 
-test("recoveredFields 把账号复位", () => {
+test("recoveredFields 默认进观察期", () => {
   const fields = recoveredFields();
-  assert.equal(fields.state, HEALTH_STATE.HEALTHY);
+  assert.equal(fields.state, "probation");
   assert.equal(fields.strikes, 0);
-  assert.equal(fields.healthy, true);
+  assert.equal(fields.healthy, true, "观察期能用");
   assert.equal(fields.status, "active");
   assert.equal(fields.retiredAt, null);
+  assert.equal(fields.probationBudget > 0, true);
+});
+
+test("recoveredFields 关掉观察期就直接 healthy", () => {
+  const fields = recoveredFields({ probation: { enabled: false } });
+  assert.equal(fields.state, HEALTH_STATE.HEALTHY);
+  assert.equal(fields.probationBudget, undefined);
 });
 
 test("readRecoveryState 坏文件不炸", () => {
   const root = mkdtempSync(join(tmpdir(), "recover-"));
   writeRecoveryState(root, { accounts: {} });
   assert.deepEqual(readRecoveryState(root).accounts, {});
+});
+
+
+// ---------------------------------------------------------------- 观察期轮
+
+function probationAccount(overrides = {}) {
+  return {
+    id: "a1",
+    label: "test",
+    line: "deepai",
+    state: "probation",
+    healthy: true,
+    strikes: 0,
+    probationStartedAt: new Date(NOW - 600_000).toISOString(),
+    probationSuccesses: 0,
+    probationFailures: 0,
+    probationBudget: 6,
+    ...overrides,
+  };
+}
+
+test("runProbationRound：成功推进并写回字段", async () => {
+  const root = mkdtempSync(join(tmpdir(), "prob-"));
+  const advanced = [];
+  const result = await runProbationRound({
+    repoRoot: root,
+    accounts: [probationAccount()],
+    policy: { probeIntervalMs: 1000 },
+    probe: async () => ({ ok: true }),
+    onAdvanced: (_id, _acc, fields, outcome) => advanced.push({ fields, outcome }),
+    now: NOW,
+  });
+  assert.equal(result.probed, 1);
+  assert.equal(advanced.length, 1);
+  assert.equal(advanced[0].fields.probationSuccesses, 1);
+  assert.equal(advanced[0].outcome, "continue");
+});
+
+test("runProbationRound：够次数就转正并回调", async () => {
+  const root = mkdtempSync(join(tmpdir(), "prob-"));
+  const passed = [];
+  const result = await runProbationRound({
+    repoRoot: root,
+    accounts: [probationAccount({ probationSuccesses: 3 })],
+    policy: { probeIntervalMs: 1000 },
+    probe: async () => ({ ok: true }),
+    onPassed: (id) => passed.push(id),
+    now: NOW,
+  });
+  assert.equal(result.passed, 1);
+  assert.deepEqual(passed, ["a1"]);
+});
+
+test("runProbationRound：失败到上限就打回", async () => {
+  const root = mkdtempSync(join(tmpdir(), "prob-"));
+  const result = await runProbationRound({
+    repoRoot: root,
+    accounts: [probationAccount({ probationFailures: 1 })],
+    policy: { probeIntervalMs: 1000 },
+    probe: async () => ({ ok: false, error: "401" }),
+    now: NOW,
+  });
+  assert.equal(result.failed, 1);
+  assert.equal(result.results[0].outcome, "fail");
+});
+
+test("runProbationRound：dryRun 不探不写", async () => {
+  const root = mkdtempSync(join(tmpdir(), "prob-"));
+  let called = 0;
+  const result = await runProbationRound({
+    repoRoot: root,
+    accounts: [probationAccount()],
+    policy: { probeIntervalMs: 1000 },
+    probe: async () => {
+      called += 1;
+      return { ok: true };
+    },
+    dryRun: true,
+    now: NOW,
+  });
+  assert.equal(called, 0);
+  assert.equal(result.planned, 1);
 });

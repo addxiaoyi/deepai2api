@@ -179,6 +179,8 @@ export function summarizeRecovery({ accounts = [], policy = DEFAULT_RECOVERY, st
     policy: effective,
     total: accounts.length,
     outOfService: out.length,
+    // 观察期是「已捞回、还没转正」，单独统计
+    inProbation: rows.filter((row) => row.state === "probation").length,
     due: rows.filter((row) => row.due).length,
     accounts: rows.sort((a, b) => Number(b.due) - Number(a.due)),
   };

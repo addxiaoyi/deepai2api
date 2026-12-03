@@ -29,6 +29,8 @@ export const FAILURE_KIND = {
 export const HEALTH_STATE = {
   HEALTHY: "healthy",
   DEGRADED: "degraded",
+  // 刚被捞回来的号：能用，但有请求预算，达标才转正
+  PROBATION: "probation",
   QUARANTINED: "quarantined",
   RETIRED: "retired",
 };
@@ -170,10 +172,13 @@ export function nextHealth(current, { ok, error, now = Date.now(), thresholds = 
 /** 排序权重：degraded 排到 healthy 后面。 */
 export function selectionRank(account) {
   const state = account?.state ?? (account?.healthy === false ? HEALTH_STATE.QUARANTINED : HEALTH_STATE.HEALTHY);
+  // healthy 最优先；degraded 是「已知有点问题但还在服务」；
+  // probation 是「刚捞回来，还没证明自己」—— 排在 degraded 后面
   if (state === HEALTH_STATE.HEALTHY) return 0;
   if (state === HEALTH_STATE.DEGRADED) return 1;
-  if (state === HEALTH_STATE.QUARANTINED) return 2;
-  return 3;
+  if (state === HEALTH_STATE.PROBATION) return 2;
+  if (state === HEALTH_STATE.QUARANTINED) return 3;
+  return 4;
 }
 
 /** 给面板的一句话解释。 */
@@ -183,6 +188,9 @@ export function explainHealth(account) {
   if (state === HEALTH_STATE.HEALTHY) return "正常";
   if (state === HEALTH_STATE.DEGRADED) {
     return `降级（连续失败权重 ${strikes}，还能用但排后面）`;
+  }
+  if (state === HEALTH_STATE.PROBATION) {
+    return `观察期（${account?.probationSuccesses ?? 0}/${account?.probationBudget ?? 0} 成功）`;
   }
   if (state === HEALTH_STATE.QUARANTINED) {
     return `隔离（连续失败权重 ${strikes}，已从池里摘掉）`;

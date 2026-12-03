@@ -135,3 +135,67 @@ test("记录 lastFailureKind 便于排障", () => {
   store.recordAccount(account.id, { ok: false, error: { status: 403 } });
   assert.equal(store.getAccount(account.id).lastFailureKind, "auth");
 });
+
+
+// ---------------------------------------------------------------- 观察期
+
+test("观察期的号成功够次数就转正", () => {
+  const store = makeStore();
+  const account = seed(store);
+  Object.assign(store.getAccount(account.id), {
+    state: "probation",
+    healthy: true,
+    strikes: 0,
+    probationStartedAt: new Date().toISOString(),
+    probationSuccesses: 0,
+    probationFailures: 0,
+    probationBudget: 6,
+  });
+
+  for (let i = 0; i < 4; i++) store.recordAccount(account.id, { ok: true });
+  const row = store.getAccount(account.id);
+  assert.equal(row.state, "healthy");
+  assert.equal(row.probationSuccesses, 0, "转正后清空进度");
+});
+
+test("观察期失败两次打回隔离", () => {
+  const store = makeStore();
+  const account = seed(store);
+  Object.assign(store.getAccount(account.id), {
+    state: "probation",
+    healthy: true,
+    strikes: 0,
+    probationStartedAt: new Date().toISOString(),
+    probationSuccesses: 0,
+    probationFailures: 0,
+    probationBudget: 6,
+  });
+
+  store.recordAccount(account.id, { ok: false, error: { status: 429 } });
+  assert.equal(store.getAccount(account.id).state, "probation", "一次失败还没到上限");
+  store.recordAccount(account.id, { ok: false, error: { status: 429 } });
+  const row = store.getAccount(account.id);
+  assert.equal(row.state, "quarantined");
+  assert.equal(row.healthy, false);
+});
+
+test("观察期不累加 strikes（走自己的预算）", () => {
+  const store = makeStore();
+  const account = seed(store);
+  Object.assign(store.getAccount(account.id), {
+    state: "probation",
+    healthy: true,
+    strikes: 0,
+    probationStartedAt: new Date().toISOString(),
+    probationSuccesses: 0,
+    probationFailures: 0,
+    probationBudget: 6,
+  });
+
+  store.recordAccount(account.id, { ok: false, error: { status: 429 } });
+  assert.equal(store.getAccount(account.id).strikes, 0, "观察期内失败只计预算，不计 strikes");
+
+  // 第二次失败到上限 → 打回隔离；这一步之后才回到正常阶梯
+  store.recordAccount(account.id, { ok: false, error: { status: 429 } });
+  assert.equal(store.getAccount(account.id).state, "quarantined");
+});

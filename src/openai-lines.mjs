@@ -7,6 +7,7 @@
 // 所以反代不需要 shape 转换，只需要换 Key、轮询、故障切换，以及对聚合站做
 // `:free` / `-free` 模型的**同族回退**。
 import { nextHealth } from "./health.mjs";
+import { applyProbationResult, PROBATION_STATE } from "./probation.mjs";
 import { existsSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
 import { isNewerThan, withFileLock } from "./lock.mjs";
 
@@ -300,6 +301,18 @@ export class LinePool {
     if (!account) return null;
     account.requests = (account.requests ?? 0) + 1;
     account.lastUsedAt = new Date(now).toISOString();
+
+    if (account.state === PROBATION_STATE) {
+      const step = applyProbationResult(account, { ok, error, now });
+      Object.assign(account, step.fields);
+      if (step.outcome === "pass") account.state = "healthy";
+      if (step.outcome === "fail") {
+        account.healthy = false;
+        account.cooldownUntil = now + 60_000;
+      }
+      this.save();
+      return account;
+    }
 
     // 和 store 同一套阶梯：429/超时/5xx 记 1 分，401/403 记 3 分，连续多次才降级
     const next = nextHealth(account, { ok, error, now });

@@ -11,6 +11,7 @@
 //   session_busy       -> handled inside the lane (retry), never a failover
 
 import { selectionRank } from "./health.mjs";
+import { evaluateProbation } from "./probation.mjs";
 
 const STICKY_TTL_MS = 30 * 60 * 1000;
 const COOLDOWN_AUTH_MS = 10 * 60 * 1000;
@@ -48,7 +49,8 @@ export function makeScheduler({ store, now = () => Date.now() }) {
   function candidates({ keyId, model } = {}) {
     const t = now();
     pruneSticky(t);
-    const usable = store.accounts.filter((account) => isUsable(account, t));
+    // 试用期的号有请求预算：用完了或失败够了就不再给它派活
+    const usable = store.accounts.filter((account) => isUsable(account, t) && evaluateProbation(account, { now: t }).allow);
     if (!usable.length) return [];
 
     const stickyKey = keyId ? `${keyId}|${model ?? ""}` : null;

@@ -32,7 +32,7 @@ import { explainRanking, rankRoutes } from "./route-score.mjs";
 import { readWarmupConfig, policyForLine, summarizeWarmup, writeWarmupConfig } from "./warmup.mjs";
 import { readWarmupState, runWarmupRound } from "./warmup-runner.mjs";
 import { summarizeRecovery } from "./recovery.mjs";
-import { readRecoveryState, recoveredFields, runRecoveryRound } from "./recovery-runner.mjs";
+import { readRecoveryState, recoveredFields, runProbationRound, runRecoveryRound } from "./recovery-runner.mjs";
 import { createBreaker } from "./circuit.mjs";
 import {
   readPigeonwConfig,
@@ -243,9 +243,30 @@ export function createGateway({ config, lane, store, scheduler, log = () => {} }
   const ohmyJob = { running: false, ok: null, steps: [], startedAt: null, finishedAt: null, error: null };
 
   // ---------------------------------------------------------------- 自动恢复
+  /** 把字段写回账号（store 或 pool）。 */
+  const applyAccountFields = (account, fields) => {
+    if (account.line === "deepai") {
+      const raw = (store.accounts ?? []).find((row) => row.id === account.id);
+      if (raw) {
+        Object.assign(raw, fields);
+        store.save?.();
+      }
+      return;
+    }
+    const pool = linePools.get(account.line);
+    if (!pool) return;
+    const rawId = String(account.id).includes(":") ? String(account.id).split(":").slice(1).join(":") : account.id;
+    const row = pool.getAccount?.(rawId);
+    if (row) {
+      Object.assign(row, fields);
+      pool.save?.();
+    }
+  };
+
   /** 把恢复成功的号放回池里（清零 strikes、解除隔离）。 */
   const reviveAccount = (compositeId, account) => {
-    const fields = recoveredFields();
+    const warmConfig = readWarmupConfig(process.cwd());
+    const fields = recoveredFields({ probation: warmConfig.probation ?? {} });
     if (account.line === "deepai") {
       const raw = (store.accounts ?? []).find((row) => row.id === account.id);
       if (raw) {
@@ -287,6 +308,11 @@ export function createGateway({ config, lane, store, scheduler, log = () => {} }
         state: account.state ?? (account.healthy === false ? "quarantined" : "healthy"),
         strikes: account.strikes ?? 0,
         cooldownUntil: account.cooldownUntil ?? 0,
+        // 观察期进度也要带上，否则每轮都从 0 开始，永远转不了正
+        probationStartedAt: account.probationStartedAt ?? null,
+        probationSuccesses: account.probationSuccesses ?? 0,
+        probationFailures: account.probationFailures ?? 0,
+        probationBudget: account.probationBudget ?? null,
         apiKey: account.apiKey ?? "",
       });
     }
@@ -307,6 +333,10 @@ export function createGateway({ config, lane, store, scheduler, log = () => {} }
             (record.status === "retired" ? "retired" : record.healthy === false ? "quarantined" : "healthy"),
           strikes: record.strikes ?? record.failures ?? 0,
           cooldownUntil: record.cooldownUntil ?? 0,
+          probationStartedAt: record.probationStartedAt ?? null,
+          probationSuccesses: record.probationSuccesses ?? 0,
+          probationFailures: record.probationFailures ?? 0,
+          probationBudget: record.probationBudget ?? null,
           apiKey: record.apiKey ?? record.key ?? "",
         });
       }
@@ -3740,11 +3770,22 @@ export function createGateway({ config, lane, store, scheduler, log = () => {} }
         onRecovered: reviveAccount,
         dryRun,
       });
+      // 观察期推进：主动探活，达标转正
+      const probation = await runProbationRound({
+        repoRoot: process.cwd(),
+        accounts: collectWarmAccounts(),
+        policy: (readWarmupConfig(process.cwd()).probation ?? {}),
+        probe: (account) => warmOne(account, "probe"),
+        onAdvanced: (_id, account, fields) => applyAccountFields(account, fields),
+        dryRun,
+      });
+
       log(
         "info",
-        `自动恢复：探活 ${result.probed}，捞回 ${result.recovered}，仍离线 ${result.stillOut}${dryRun ? "（演练）" : ""}`,
+        `自动恢复：探活 ${result.probed}，捞回 ${result.recovered}，仍离线 ${result.stillOut}` +
+          `；观察期 ${probation.probed} 个（转正 ${probation.passed}，打回 ${probation.failed}）${dryRun ? "（演练）" : ""}`,
       );
-      return sendJson(res, 200, { ok: true, dryRun, ...result, state: undefined });
+      return sendJson(res, 200, { ok: true, dryRun, ...result, probation, state: undefined });
     }
 
     // ---------------------------------------------------------- 养号 / 保号

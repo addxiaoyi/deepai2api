@@ -187,7 +187,8 @@ test("selectionRank：healthy < degraded < quarantined < retired", () => {
 
 test("selectionRank：没有 state 时按 healthy 布尔推断", () => {
   assert.equal(selectionRank({ healthy: true }), 0);
-  assert.equal(selectionRank({ healthy: false }), 2);
+  // 加入了 probation 之后，quarantined 的序号后移一位
+  assert.equal(selectionRank({ healthy: false }), 3);
 });
 
 test("explainHealth 说人话", () => {

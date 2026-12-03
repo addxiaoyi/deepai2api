@@ -10,6 +10,7 @@ import { mkdirSync, readFileSync, renameSync, writeFileSync, existsSync, statSyn
 import { dirname, join } from "node:path";
 import { createHash, randomUUID } from "node:crypto";
 import { nextHealth } from "./health.mjs";
+import { applyProbationResult, PROBATION_STATE } from "./probation.mjs";
 
 import { withFileLock } from "./lock.mjs";
 
@@ -152,6 +153,21 @@ export class Store {
     // 一次失败不再直接判死：按失败类型加权累计，连续多次才降级。
     // 429 / 超时 / 5xx 只记 1 分；401/403 记 3 分。
     const now = Date.now();
+
+    // 观察期的号走另一条推进：预算内看成功/失败，不直接累加 strikes
+    if (account.state === PROBATION_STATE) {
+      const step = applyProbationResult(account, { ok, error, now });
+      Object.assign(account, step.fields);
+      account.requests = account.requests ?? 0;
+      if (step.outcome === "pass") account.state = "healthy";
+      if (step.outcome === "fail") {
+        account.healthy = false;
+        account.cooldownUntil = now + 60_000;
+      }
+      this.save();
+      return;
+    }
+
     const next = nextHealth(account, { ok, error, now });
     account.state = next.state;
     account.strikes = next.strikes;
@@ -490,6 +506,16 @@ export function publicAccount(account) {
     strikes: account.strikes ?? 0,
     lastFailureKind: account.lastFailureKind ?? null,
     retiredAt: account.retiredAt ?? null,
+    // 观察期进度（不在观察期就是 null）
+    probation:
+      account.state === "probation"
+        ? {
+            successes: account.probationSuccesses ?? 0,
+            failures: account.probationFailures ?? 0,
+            budget: account.probationBudget ?? 0,
+            startedAt: account.probationStartedAt ?? null,
+          }
+        : null,
     lastError: account.lastError ?? null,
     lastUsedAt: account.lastUsedAt ?? null,
     requests: account.requests ?? 0,
