@@ -30,6 +30,9 @@ import { costOf, readPricing, summarizePricing, writePricing } from "./pricing.m
 import { createSseUsageParser } from "./sse-usage.mjs";
 import { explainRanking, rankRoutes } from "./route-score.mjs";
 import { readWarmupConfig, policyForLine, summarizeWarmup, writeWarmupConfig } from "./warmup.mjs";
+import { croliLine } from "./line-croli.mjs";
+import { CroliRelay } from "./croli-proxy.mjs";
+import { createCroliRoutes } from "./croli-admin.mjs";
 import { readWarmupState, runWarmupRound } from "./warmup-runner.mjs";
 import { summarizeRecovery } from "./recovery.mjs";
 import { readRecoveryState, recoveredFields, runProbationRound, runRecoveryRound } from "./recovery-runner.mjs";
@@ -216,6 +219,30 @@ const providerEndpointOverrides = (config) => {
   if (fromConfig && typeof fromConfig === "object") return fromConfig;
   return parseAliases(process.env.DCG_PROVIDER_ENDPOINTS);
 };
+
+/**
+ * 跑一段 Python 脚本，拿它的 stdout。
+ *
+ * 为什么用 spawnSync 而不是异步：注册机 CLI 都是「跑几十秒然后退一行 JSON」，
+ * 同步反而简单 —— 反正网关是单进程事件循环，这几十秒里 CPU 是闲的。
+ * 真怕卡的话把 timeout 设小一点，让它在超时后被杀掉。
+ */
+function runPython(scriptPath, args = [], { cwd = process.cwd(), timeoutMs = 180_000, env = process.env } = {}) {
+  const python = env.PYTHON || env.PYTHON_BIN || "python";
+  const result = spawnSync(python, [scriptPath, ...args], {
+    cwd,
+    encoding: "utf8",
+    timeout: timeoutMs,
+    windowsHide: true,
+    env: { ...env, PYTHONIOENCODING: "utf-8", PYTHONPATH: [cwd, env.PYTHONPATH].filter(Boolean).join(";") },
+  });
+  return {
+    code: result.status ?? -1,
+    stdout: String(result.stdout ?? "").trim(),
+    stderr: String(result.stderr ?? "").trim(),
+    error: result.error ? String(result.error.message ?? result.error) : null,
+  };
+}
 
 export function createGateway({ config, lane, store, scheduler, log = () => {} }) {
   const adminToken = ensureAdminToken(config, log);
@@ -719,6 +746,9 @@ export function createGateway({ config, lane, store, scheduler, log = () => {} }
       models: ["openai", "openai-large", "gemini"],
       envPrefix: "POLLINATIONS_",
     }),
+    // Croli：免费模型池，但要设备签名（4 个 x-croli-* 头），
+    // 所以走自己的 relay（CroliRelay），不是通用 LineRelay。
+    croliLine(),
   ];
 
   // 审计脚本按**字面量**核对这张表（scripts/check-loop.mjs），改动时保持同步。
@@ -811,7 +841,12 @@ export function createGateway({ config, lane, store, scheduler, log = () => {} }
         },
       }),
     );
-    lineRelays.set(line.id, new LineRelay({ line, pool, log: (level, message) => log(level === "warn" ? "warn" : "info", message) }));
+    lineRelays.set(
+        line.id,
+        line.id === "croli"
+          ? new CroliRelay({ line, pool, log: (level, message) => log(level === "warn" ? "warn" : "info", message) })
+          : new LineRelay({ line, pool, log: (level, message) => log(level === "warn" ? "warn" : "info", message) }),
+      );
   }
   const lineById = (id) => OPENAI_LINES.find((line) => line.id === id) ?? null;
 
@@ -1580,6 +1615,9 @@ export function createGateway({ config, lane, store, scheduler, log = () => {} }
     }
 
     if (!requireAdmin(req, res)) return;
+
+    // Croli 管理面（状态 / 导入 / 账号启停 / 配置）—— 必须放在鉴权之后
+    if (await handleCroliRoutes(req, res, path)) return;
 
     if (path === "/api/admin/state" && req.method === "GET") return sendJson(res, 200, await adminState());
     if (path === "/api/admin/login-start" && req.method === "POST") return startSignIn(res);
@@ -4427,7 +4465,6 @@ export function createGateway({ config, lane, store, scheduler, log = () => {} }
     // AWS Quick 会话中继：/quickwork/v1/* → 该会话自己的本地 outpost
     if (await handleQuickworkRoutes(req, res, path)) return;
 
-
     // 六条 OpenAI 兼容线的反代面：/<line>/v1/*（鉴权在上面的 auth 里做过）
     const relayLine = OPENAI_LINES.find((line) => path.startsWith(line.relayPrefix));
     if (relayLine && path.startsWith(relayLine.relayPrefix)) {
@@ -4736,6 +4773,22 @@ export function createGateway({ config, lane, store, scheduler, log = () => {} }
     join,
     config,
     stats,
+  });
+
+  // Croli 管理面：注册机（账号接入）+ 号池 + 配置。
+  // 路由字面量（scripts/check-loop.mjs 按字符串核对）：
+  //   /api/admin/croli/status      /api/admin/croli/accounts
+  //   /api/admin/croli/import      /api/admin/croli/config
+  // 反代前缀：/croli/v1/
+  const handleCroliRoutes = createCroliRoutes({
+    sendJson,
+    errorBody,
+    fail,
+    readJson,
+    log,
+    repoRoot: process.cwd(),
+    pool: linePools.get("croli"),
+    runPython,
   });
 
   const handleCleverai = createCleveraiRoutes({

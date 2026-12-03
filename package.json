@@ -132,7 +132,9 @@
     "test:warmup": "node --test tests/warmup.test.mjs",
     "test:health": "node --test tests/health.test.mjs tests/store-health.test.mjs tests/lock.test.mjs",
     "test:recovery": "node --test tests/recovery.test.mjs tests/recovery-runner.test.mjs",
-    "test:probation": "node --test tests/probation.test.mjs tests/store-health.test.mjs"
+    "test:probation": "node --test tests/probation.test.mjs tests/store-health.test.mjs",
+    "croli": "python tools/croli/import_cli.py",
+    "test:croli": "python -m pytest tools/croli/tests --import-mode=importlib -q"
   },
   "engines": {
     "node": ">=20"

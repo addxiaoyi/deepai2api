@@ -346,6 +346,27 @@ export const LINES = [
     docs: ["docs/POLLINATIONS-POOL.md"],
     tests: ["tests/openai-lines.test.mjs", "tests/lines-routes.test.mjs"],
   },
+
+  {
+    id: "croli",
+    name: "Croli 免费模型",
+    kind: "pool-file",
+    schema: "dcg.pool/croli@1",
+    pool: ["src/line-croli.mjs"],
+    worker: "tools/croli",
+    register: ["tools/croli/croli/registrar.py"],
+    relay: ["src/croli-proxy.mjs"],
+    routes: ["/croli/v1/"],
+    adminRoutes: [
+      "/api/admin/croli/status",
+      "/api/admin/croli/accounts",
+      "/api/admin/croli/import",
+      "/api/admin/croli/config",
+    ],
+    envPrefix: "CROLI_",
+    docs: ["docs/CROLI.md"],
+    tests: ["tools/croli/tests"],
+  },
   {
     id: "jevai",
     name: "JEV AI Key 池",
