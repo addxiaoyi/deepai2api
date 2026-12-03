@@ -596,6 +596,23 @@ def build(config: dict[str, Any] | None = None, *, transport: Any = None) -> Mai
     if provider in ("manual", "none", ""):
         return ManualProvider(address=str(cfg.get("address") or ""), code=str(cfg.get("code") or ""))
 
+    if provider in ("gmail", "googlemail"):
+        # Gmail 就是 IMAP + 应用专用密码。单独给个名字是因为：
+        #   · host/port 固定，用户只需要填邮箱和应用密码
+        #   · 必须在 Google 账号里开两步验证后才能生成应用密码
+        #   · 普通密码登录会被拒（Less secure apps 已经下线）
+        user = str(cfg.get("user") or cfg.get("address") or os.environ.get("GMAIL_USER", "")).strip()
+        password = str(
+            cfg.get("password") or cfg.get("app_password") or os.environ.get("GMAIL_APP_PASSWORD", "")
+        ).strip()
+        return ImapProvider(
+            host="imap.gmail.com",
+            user=user,
+            password=password,
+            port=993,
+            domain="gmail.com" if "@" not in user else user.split("@")[-1],
+        )
+
     if provider == "imap":
         return ImapProvider(
             host=str(cfg.get("host") or os.environ.get("MAIL_IMAP_HOST", "")),

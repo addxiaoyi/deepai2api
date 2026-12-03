@@ -259,3 +259,20 @@ def test_imap_acquire_uses_catchall_domain():
     box = provider.acquire("aws07")
     assert box.address == "aws07@dom.test"
     assert box.provider == "imap"
+
+# ---------------------------------------------------------------- gmail
+
+
+def test_gmail_preset_uses_imap_host():
+    provider = M.build({"provider": "gmail", "user": "someone@gmail.com", "password": "app-pass"})
+    assert provider.name == "imap"
+    assert provider.host == "imap.gmail.com"
+    assert provider.port == 993
+    assert provider.user == "someone@gmail.com"
+    assert provider.domain == "gmail.com"
+
+
+def test_gmail_accepts_address_alias():
+    provider = M.build({"provider": "googlemail", "address": "a@googlemail.com", "app_password": "x"})
+    assert provider.user == "a@googlemail.com"
+    assert provider.domain == "googlemail.com"

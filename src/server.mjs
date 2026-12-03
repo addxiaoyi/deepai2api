@@ -3606,7 +3606,7 @@ export function createGateway({ config, lane, store, scheduler, log = () => {} }
         // 一句话结论，面板直接显示
         hint: sms.configured
           ? `短信通道 ${sms.provider} 已配置，需要手机号的 ${rows.length} 条线可以自动接码。`
-          : `有 ${rows.length} 条线需要手机号，但短信通道未配置。到「设置 → 短信通道」选 1024sms 填密钥即可全部打通。`,
+          : `有 ${rows.length} 条线需要手机号，但短信通道未配置。到「设置 → 短信通道」选 1024sms，或选「SMS-Activate 兼容平台」填 grizzlysms / tiger-sms 的 base 和 key。`,
         needingPhone: rows,
       });
     }

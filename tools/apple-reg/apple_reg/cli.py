@@ -228,6 +228,7 @@ def cmd_signup(args: argparse.Namespace) -> int:
             number=spec.phone,
             code=args.phone_code or "",
             country=args.sms_country or "",
+            base=getattr(args, "sms_base", "") or "",
         )
         sms_ready = True
     except sms_api.SmsError as exc:
@@ -502,6 +503,12 @@ def build_parser() -> argparse.ArgumentParser:
     su.add_argument("--bot-headers", dest="bot_headers", default="", help="机器人评估头 JSON")
     su.add_argument("--sms-provider", dest="sms_provider", default="manual", choices=["manual", "5sim", "sms-activate"])
     su.add_argument("--sms-key", dest="sms_key", default="")
+    su.add_argument(
+        "--sms-base",
+        dest="sms_base",
+        default=__import__("os").environ.get("SMS_API_BASE", ""),
+        help="sms-activate 兼容平台的 base（grizzlysms / tiger-sms / smshub …）",
+    )
     su.add_argument("--sms-country", dest="sms_country", default="")
     su.add_argument("--phone-code", dest="phone_code", default="")
     su.add_argument("--probe", action="store_true", help="只探活端点，不建号")

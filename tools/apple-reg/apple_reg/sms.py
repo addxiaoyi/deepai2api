@@ -193,6 +193,7 @@ def build_provider(
     number: str = "",
     code: str = "",
     country: str = "",
+    base: str = "",
     transport: Any = None,
 ) -> SmsProvider:
     """按名字造 provider；key 缺了直接给明确错误。"""
@@ -206,6 +207,23 @@ def build_provider(
         return FiveSimProvider(key, country=country or "england", transport=transport)
     if provider in ("sms-activate", "smsactivate"):
         return SmsActivateProvider(key, country=country or "0", transport=transport)
+    if provider in ("sms-activate-compat", "compat", "grizzlysms", "tiger-sms", "smshub"):
+        import pathlib as _pl
+        import sys as _sys
+
+        _pkg = _pl.Path(__file__).resolve().parents[2] / "smscompat"
+        if _pkg.is_dir() and str(_pkg) not in _sys.path:
+            _sys.path.insert(0, str(_pkg))
+        from smscompat import PRESETS, SmsActivateCompatProvider
+
+        resolved = base or PRESETS.get(provider, "")
+        if not resolved:
+            raise SmsError(
+                f"{provider} 需要 --sms-base（例如 https://api.grizzlysms.com）",
+                kind="sms_no_base",
+            )
+        return SmsActivateCompatProvider(key, base=resolved, country=country or "0")
+
     if provider in ("1024sms", "sms1024"):
         # 1024SMS 的 provider 在独立包里，避免给 apple-reg 增加硬依赖
         import pathlib as _pl

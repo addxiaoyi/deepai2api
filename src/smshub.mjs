@@ -37,6 +37,47 @@ export const SMS_PROVIDERS = {
       return { ok: true, balance: Number(match[1]), currency: "RUB" };
     },
   },
+  "sms-activate-compat": {
+    label: "SMS-Activate 兼容平台（grizzlysms / tiger-sms / smshub …）",
+    // 这一族都用 handler_api.php，换个 base 就是另一家。便宜的一大半在这里。
+    fields: ["api_key", "base", "country"],
+    presets: {
+      grizzlysms: "https://api.grizzlysms.com",
+      "tiger-sms": "https://api.tiger-sms.com",
+      smshub: "https://smshub.org",
+      "sms-activate.io": "https://api.sms-activate.io",
+    },
+    balance: async (config, fetchImpl = fetch) => {
+      const base = String(config.base ?? "").replace(/\/+$/, "");
+      if (!base) return { ok: false, error: "缺 base（例如 https://api.grizzlysms.com）" };
+      const url = `${base}/stubs/handler_api.php?api_key=${encodeURIComponent(config.api_key)}&action=getBalance`;
+      const res = await fetchImpl(url, {
+        headers: { Accept: "text/plain", "User-Agent": "dcg-smshub/1.0" },
+        signal: AbortSignal.timeout(15_000),
+      });
+      const text = (await res.text().catch(() => "")).trim();
+      if (!res.ok) return { ok: false, error: `HTTP ${res.status} ${text.slice(0, 80)}` };
+      const match = /^ACCESS_BALANCE:([\d.]+)$/.exec(text);
+      if (!match) return { ok: false, error: text.slice(0, 120) };
+      return { ok: true, balance: Number(match[1]), currency: "", raw: text };
+    },
+  },
+  "sms-man": {
+    label: "sms-man.com",
+    fields: ["api_key", "country"],
+    // 自己的 JSON 协议：/control/get-balance?token=
+    balance: async (config, fetchImpl = fetch) => {
+      const url = `https://api.sms-man.com/control/get-balance?token=${encodeURIComponent(config.api_key)}`;
+      const res = await fetchImpl(url, {
+        headers: { Accept: "application/json", "User-Agent": "dcg-smshub/1.0" },
+        signal: AbortSignal.timeout(15_000),
+      });
+      if (!res.ok) return { ok: false, error: `HTTP ${res.status}` };
+      const data = await res.json().catch(() => ({}));
+      if (data?.success === false) return { ok: false, error: data.error_msg || data.error_code || "unknown" };
+      return { ok: true, balance: Number(data?.balance ?? 0), currency: "USD", raw: data };
+    },
+  },
   "1024sms": {
     label: "1024sms.com（短效接码）",
     fields: ["api_key", "country", "service"],
@@ -102,6 +143,7 @@ export function readSmsConfig(repoRoot) {
     detail: {
       hasKey: Boolean(file?.api_key),
       keyPreview: file?.api_key ? `${String(file.api_key).slice(0, 4)}***` : null,
+      base: file?.base ?? null,
       country: file?.country ?? null,
       operator: file?.operator ?? null,
       phone: file?.phone ? `${String(file.phone).slice(0, 3)}****${String(file.phone).slice(-3)}` : null,
@@ -131,6 +173,7 @@ export function applySmsEnv(config, base = process.env, repoRoot = process.cwd()
       env[`${line}_SMS_API_KEY`] = raw.api_key;
       env[`${line}_SMS_KEY`] = raw.api_key;
     }
+    if (raw.base) env[`${line}_SMS_BASE`] = raw.base;
     if (raw.country) env[`${line}_SMS_COUNTRY`] = raw.country;
     if (raw.operator) env[`${line}_SMS_OPERATOR`] = raw.operator;
     if (raw.phone) env[`${line}_SMS_PHONE`] = raw.phone;
