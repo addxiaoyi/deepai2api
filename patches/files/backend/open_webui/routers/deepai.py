@@ -214,6 +214,24 @@ async def ensure_connection(request: Request, api_key: Optional[str] = None) -> 
     return api_base
 
 
+@router.get("/health-board")
+async def get_health_board(request: Request, user=Depends(get_admin_user)):
+    """号池健康总览：healthy / degraded / probation / quarantined / retired 计数 + 每个号的状态。"""
+    return await gateway_request("GET", "/api/admin/health")
+
+
+@router.post("/warmup/run")
+async def run_warmup(request: Request, user=Depends(get_admin_user)):
+    body = await request.json() if await request.body() else {}
+    return await gateway_request("POST", "/api/admin/warmup/run", json_body=body or {})
+
+
+@router.post("/recovery/run")
+async def run_recovery(request: Request, user=Depends(get_admin_user)):
+    body = await request.json() if await request.body() else {}
+    return await gateway_request("POST", "/api/admin/recovery/run", json_body=body or {}, timeout=180)
+
+
 @router.get("/status")
 async def get_status(request: Request, user=Depends(get_admin_user)):
     """Everything the settings page needs, in one round trip."""

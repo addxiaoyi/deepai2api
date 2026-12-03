@@ -3742,6 +3742,53 @@ export function createGateway({ config, lane, store, scheduler, log = () => {} }
       return sendJson(res, 200, { ok: true, fqdn, assigned: row.assigned });
     }
 
+    // ------------------------------------------------ 号池健康总览（面板用）
+    // 一次请求给面板全部需要的数字，省得它打 4 个接口再自己算。
+    if (path === "/api/admin/health" && req.method === "GET") {
+      const accounts = collectWarmAccounts();
+      const warmConfig = readWarmupConfig(process.cwd());
+      const warmState = readWarmupState(process.cwd());
+      const recState = readRecoveryState(process.cwd());
+      const probationSummary = summarizeRecovery({ accounts, policy: warmConfig.recovery ?? {}, state: recState });
+
+      const count = (state) => accounts.filter((row) => row.state === state).length;
+      const rows = accounts.map((account) => ({
+        id: account.id,
+        label: account.label,
+        line: account.line,
+        state: account.state ?? "healthy",
+        strikes: account.strikes ?? 0,
+        healthy: account.healthy !== false,
+        lastError: account.lastError ?? null,
+        lastUsedAt: account.lastUsedAt ?? null,
+        cooldownUntil: account.cooldownUntil ?? 0,
+        probation:
+          account.state === "probation"
+            ? {
+                successes: account.probationSuccesses ?? 0,
+                failures: account.probationFailures ?? 0,
+                budget: account.probationBudget ?? 0,
+              }
+            : null,
+      }));
+
+      return sendJson(res, 200, {
+        ok: true,
+        summary: {
+          total: accounts.length,
+          healthy: count("healthy"),
+          degraded: count("degraded"),
+          probation: count("probation"),
+          quarantined: count("quarantined"),
+          retired: count("retired"),
+          outOfService: probationSummary.outOfService,
+          dueRecovery: probationSummary.due,
+        },
+        warmup: summarizeWarmup({ accounts, policy: warmConfig.policy, state: warmState }),
+        accounts: rows,
+      });
+    }
+
     // ---------------------------------------------------------- 自动恢复
     if (path === "/api/admin/recovery" && req.method === "GET") {
       const config = readWarmupConfig(process.cwd());

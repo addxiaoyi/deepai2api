@@ -576,6 +576,16 @@ export type LineRegisterOptions = {
 	export?: 'keys' | 'jsonl' | 'csv' | null;
 };
 
+// 号池健康总览：healthy / degraded / probation / quarantined / retired
+export const getHealthBoard = async (token: string = '') => request(token, '/health-board');
+
+// 跑一轮养号 / 自动恢复
+export const runWarmup = async (token: string = '', body: Record<string, unknown> = {}) =>
+	request(token, '/warmup/run', { method: 'POST', body: JSON.stringify(body) });
+
+export const runRecovery = async (token: string = '', body: Record<string, unknown> = {}) =>
+	request(token, '/recovery/run', { method: 'POST', body: JSON.stringify(body) });
+
 export const getLinesOverview = async (token: string = '') => request(token, '/lines');
 
 export const getLineStatus = async (token: string = '', line: string) =>

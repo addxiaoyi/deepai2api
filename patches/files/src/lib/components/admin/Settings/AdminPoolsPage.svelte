@@ -2,6 +2,7 @@
 	import LinePools from '$lib/components/admin/Settings/LinePools.svelte';
 	import Pools from '$lib/components/admin/Settings/Pools.svelte';
 	import RegisterSetup from '$lib/components/admin/Settings/RegisterSetup.svelte';
+	import HealthBoard from '$lib/components/admin/Settings/HealthBoard.svelte';
 
 	// 号池中心。两种用法：
 	//
@@ -55,6 +56,9 @@
 			{/each}
 		</div>
 	{/if}
+
+	<!-- 号池健康：每个页签都该先看到「号还活着吗」 -->
+	<HealthBoard />
 
 	<!-- 注册机页签顶部：先说清楚能不能注册，再给邮箱配置 -->
 	{#if kind === 'registrar'}

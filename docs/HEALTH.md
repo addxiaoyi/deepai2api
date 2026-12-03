@@ -140,3 +140,29 @@ npm run test:health
 | **自动恢复** | `quarantined` 现在只能靠一次成功回来；可以加「冷却后探活一次」 |
 | **按线调阈值** | 现在 5/10/20 是全局的，可以按线的稳定性分别设 |
 | **失败样本留痕** | 只记 `lastError`，可以留最近 N 条失败记录便于排障 |
+
+
+## 十二、面板
+
+WebUI 的 **号池中心**（`/admin/pools`）顶部多了一块「号池健康」：
+
+- 五个计数：正常 / 降级 / 观察期 / 隔离 / 下线
+- 需要注意的号列表：状态、连续失败、观察期进度、最后错误
+- 三个按钮：**跑一轮养号** / **跑一轮恢复** / 刷新
+- 每 15 秒自动刷新
+
+数据来自一个新加的聚合接口 `GET /api/admin/health`：
+
+```json
+{
+  "summary": { "total": 2, "healthy": 2, "degraded": 0, "probation": 0, "quarantined": 0, "retired": 0 },
+  "warmup": { "due": 0, "suspicious": 0 },
+  "accounts": [
+    { "label": "tifuzacoc12", "line": "deepai", "state": "healthy", "strikes": 0, "probation": null }
+  ]
+}
+```
+
+一次请求给全，省得面板打 4 个接口再自己算。
+
+链路：Svelte → `/api/v1/deepai/health-board`（Python router）→ 网关 `/api/admin/health`。
