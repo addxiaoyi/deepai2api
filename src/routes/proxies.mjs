@@ -6,6 +6,8 @@
 // 订阅（share）单独一套：mint 时用固定格式快照导出结果，之后
 // 面板只拿得到打码令牌，撤销/删除靠 name 或 token。
 
+import { scoreBatch, scoreIp } from "../ip-score.mjs";
+
 export function createProxyRoutes(ctx) {
   const {
     sendJson: rawSendJson,
@@ -157,6 +159,47 @@ export function createProxyRoutes(ctx) {
           error: item.error ?? null,
         })),
       });
+    }
+
+    // 出口 IP 纯净度：给每条代理打 S/A/B/C/D。
+    // 注册成功率很大程度上取决于出口 IP —— 机房 IP 直接被目标站判死。
+    if (path === "/api/admin/proxies/score" && req.method === "POST") {
+      let body = {};
+      try {
+        body = await readJson(req);
+      } catch {
+        body = {};
+      }
+      const concurrency = Math.min(8, Math.max(1, Number(body.concurrency ?? 4) || 4));
+      const timeoutMs = Math.min(20000, Math.max(1000, Number(body.timeoutMs ?? 8000) || 8000));
+      const targetCountry = String(body.country ?? "").toUpperCase();
+
+      const rows = proxyscrapePool.usable().map((proxy) => ({
+        scheme: proxy.scheme ?? "http",
+        host: proxy.host,
+        port: proxy.port,
+        username: proxy.username,
+        password: proxy.password,
+      }));
+
+      if (body.endpoint) {
+        // 单条模式：允许直接传一个代理 URL 来试分
+        const single = await scoreIp({ proxyUrl: String(body.endpoint), timeoutMs, targetCountry });
+        return sendJson(res, 200, { ok: true, results: [single] });
+      }
+
+      const urls = rows.map((row) => {
+        const auth = row.username ? `${encodeURIComponent(row.username)}:${encodeURIComponent(row.password ?? "")}@` : "";
+        return `${row.scheme}://${auth}${row.host}:${row.port}`;
+      });
+      const results = await scoreBatch(urls, { concurrency, timeoutMs, targetCountry });
+      const summary = results.reduce((acc, row) => {
+        const grade = row?.grade ?? "D";
+        acc[grade] = (acc[grade] ?? 0) + 1;
+        return acc;
+      }, {});
+      log("info", `proxies: 纯净度打分 ${results.length} 条，分布 ${JSON.stringify(summary)}`);
+      return sendJson(res, 200, { ok: true, total: results.length, summary, results });
     }
 
     if (path === "/api/admin/proxies/shares" && req.method === "GET") {

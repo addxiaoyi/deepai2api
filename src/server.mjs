@@ -28,6 +28,7 @@ import {
 import { appendUsage, billUsage, exportRows, rotateUsageLog, summarizeUsage, tailUsage, toCsv } from "./usage-log.mjs";
 import { costOf, readPricing, summarizePricing, writePricing } from "./pricing.mjs";
 import { createSseUsageParser } from "./sse-usage.mjs";
+import { UsageLedger } from "./usage-ledger.mjs";
 import { explainRanking, rankRoutes } from "./route-score.mjs";
 import { readWarmupConfig, policyForLine, summarizeWarmup, writeWarmupConfig } from "./warmup.mjs";
 import { croliLine } from "./line-croli.mjs";
@@ -313,6 +314,13 @@ export function createGateway({ config, lane, store, scheduler, log = () => {} }
       log("info", `账号 ${account.line}/${row.label ?? rawId} 已自动恢复`);
     }
   };
+
+  // 用量小时账本：进程启动时加载一次，之后每次写审计也顺手记一笔。
+  // 它比 usage.jsonl 更耐久（日志会轮转），面板的 7/30 天趋势靠它。
+  const usageLedger = new UsageLedger({
+    path: join(config.dataDir ?? join(process.cwd(), "data"), "usage-hourly.json"),
+    log: (level, message) => log(level, message),
+  }).load();
 
   // ---------------------------------------------------------------- 养号 / 保号
   /**
@@ -3780,6 +3788,41 @@ export function createGateway({ config, lane, store, scheduler, log = () => {} }
       return sendJson(res, 200, { ok: true, fqdn, assigned: row.assigned });
     }
 
+    // ------------------------------------------------------ 用量小时账本
+    if (path === "/api/admin/usage/hourly" && req.method === "GET") {
+      // 这里不在 handleAdmin 作用域里，`params` 不存在，自己解析
+      const query = new URL(req.url, "http://127.0.0.1").searchParams;
+      const hours = Math.min(24 * 90, Math.max(1, Number(query.get("hours") ?? 24)));
+      const line = String(query.get("line") ?? "");
+      const model = String(query.get("model") ?? "");
+      return sendJson(res, 200, {
+        ok: true,
+        hours,
+        totals: usageLedger.totals({ hours }),
+        rank: usageLedger.rank({ hours, limit: 10 }),
+        rows: usageLedger.query({ hours, line, model }),
+      });
+    }
+
+    if (path === "/api/admin/usage/backfill" && req.method === "POST") {
+      const result = usageLedger.backfill(join(process.cwd(), "data", "usage.jsonl"));
+      log("info", `用量账本回填：处理 ${result.processed} 条，跳过 ${result.skipped} 条`);
+      return sendJson(res, 200, { ok: true, ...result });
+    }
+
+    if (path === "/api/admin/usage/hourly.csv" && req.method === "GET") {
+      const csvQuery = new URL(req.url, "http://127.0.0.1").searchParams;
+      const hours = Math.min(24 * 90, Math.max(1, Number(csvQuery.get("hours") ?? 168)));
+      const body = usageLedger.exportCsv(usageLedger.query({ hours }));
+      res.writeHead(200, {
+        "Content-Type": "text/csv; charset=utf-8",
+        "Content-Length": String(Buffer.byteLength(body)),
+        "Content-Disposition": `attachment; filename="usage-hourly-${hours}h.csv"`,
+        "Cache-Control": "no-store",
+      });
+      return res.end(body);
+    }
+
     // ------------------------------------------------ 号池健康总览（面板用）
     // 一次请求给面板全部需要的数字，省得它打 4 个接口再自己算。
     if (path === "/api/admin/health" && req.method === "GET") {
@@ -4694,7 +4737,7 @@ export function createGateway({ config, lane, store, scheduler, log = () => {} }
               keyLabel = "";
             }
           }
-          appendUsage(process.cwd(), {
+          const auditEntry = {
             ts: new Date().toISOString(),
             requestId,
             keyId: req.authKeyId ?? "",
@@ -4709,7 +4752,14 @@ export function createGateway({ config, lane, store, scheduler, log = () => {} }
             promptTokens: req.usageTokens?.promptTokens ?? 0,
             completionTokens: req.usageTokens?.completionTokens ?? 0,
             costUSD: req.usageTokens?.costUSD ?? 0,
-          });
+          };
+          appendUsage(process.cwd(), auditEntry);
+          // 顺手折进小时账本。失败不该影响请求本身。
+          try {
+            usageLedger.record(auditEntry);
+          } catch {
+            // 账本写失败只丢统计，不影响转发
+          }
           // 超过阈值顺手轮转，别让单个文件无限长
           if (Math.random() < 0.01) rotateUsageLog(process.cwd(), { maxMb: Number(config.usageLogMaxMb ?? 64) });
         }

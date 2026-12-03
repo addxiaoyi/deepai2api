@@ -134,7 +134,9 @@
     "test:recovery": "node --test tests/recovery.test.mjs tests/recovery-runner.test.mjs",
     "test:probation": "node --test tests/probation.test.mjs tests/store-health.test.mjs",
     "croli": "python tools/croli/import_cli.py",
-    "test:croli": "python -m pytest tools/croli/tests --import-mode=importlib -q"
+    "test:croli": "python -m pytest tools/croli/tests --import-mode=importlib -q",
+    "test:registerhub": "node --test tests/ip-score.test.mjs tests/proxy-pool.test.mjs tests/usage-ledger.test.mjs tests/net-guard.test.mjs tests/secrets.test.mjs",
+    "test:slider": "python -m pytest tools/slider/tests -q"
   },
   "engines": {
     "node": ">=20"

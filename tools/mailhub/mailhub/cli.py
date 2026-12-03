@@ -13,6 +13,7 @@ import sys
 from pathlib import Path
 
 from .parse import best_code, decode_message, extract_code, extract_link
+from .extract import best_code as best_code_v2, extract_link as extract_link_v2, extract_candidates
 from .providers import MailError, build, probe
 
 
@@ -84,8 +85,15 @@ def cmd_parse(args: argparse.Namespace) -> int:
         "date": message.date,
         "parts": message.parts,
         "code": extract_code(message.body, args.kind),
-        "best": best_code(message, kind=args.kind),
-        "link": extract_link(message.body, prefer=["verify", "confirm"]),
+        # 先走高置信度引擎（RegisterHub 移植），抽不到再回落到旧正则。
+        # 两套并存是为了不改变既有行为 —— 新引擎失手时旧逻辑仍能兜住。
+        "best": best_code_v2(subject=message.subject, text=message.body) or best_code(message, kind=args.kind),
+        "link": extract_link_v2(subject=message.subject, text=message.body)
+        or extract_link(message.body, prefer=["verify", "confirm"]),
+        "candidates": [
+            {"code": row.code, "confidence": round(row.confidence, 3), "kind": row.kind, "reason": row.reason}
+            for row in extract_candidates(subject=message.subject, text=message.body)
+        ],
         "preview": message.body[:240],
     }
     print(json.dumps(result, ensure_ascii=False, indent=2))

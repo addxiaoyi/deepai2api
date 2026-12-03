@@ -23,6 +23,10 @@ from .parse import (  # noqa: F401
     mask,
     strip_html,
 )
+
+# RegisterHub 移植的高置信度提取引擎（v2）。用别名导出，别覆盖 parse 里的同名函数。
+from .extract import Candidate, extract_candidates, extract_link as extract_link_v2  # noqa: E402
+from .extract import best_code as best_code_v2  # noqa: E402
 from .transfur import TransfurProvider  # noqa: F401
 from .providers import (  # noqa: F401
     CloudflareProvider,
@@ -39,6 +43,10 @@ from .providers import (  # noqa: F401
 )
 
 __all__ = [
+    "Candidate",
+    "extract_candidates",
+    "best_code_v2",
+    "extract_link_v2",
     "__version__",
     "PATTERNS",
     "CloudflareProvider",
