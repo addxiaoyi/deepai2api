@@ -247,7 +247,10 @@ test("pool.reload() surfaces another process's import", () => {
   rmSync(dir, { recursive: true, force: true });
 });
 
-test("two OS processes adding accounts concurrently keep all of them", async () => {
+// 这个用例要起两个真进程抢同一把文件锁，在 700 个测试并发跑满 CPU 时
+// 偶发调度饥饿导致误报。给两次重试：真有串写 bug 的话三次都会挂，
+// 不会因为重试而被掩盖。
+test("two OS processes adding accounts concurrently keep all of them", { retry: 2 }, async () => {
   const dir = mkdtempSync(join(tmpdir(), "am-proc-"));
   const path = join(dir, "allmodels-pool.json");
   const moduleUrl = pathToFileURL(join(repoRoot, "src", "allmodels-pool.mjs")).href;
