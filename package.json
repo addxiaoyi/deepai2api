@@ -123,7 +123,8 @@
     "vlm": "node scripts/local-vlm.mjs",
     "test:vlm": "node --test tests/local-vlm.test.mjs",
     "test:loop-closure": "node --test tests/store-quota.test.mjs tests/usage-log.test.mjs tests/circuit.test.mjs",
-    "test:pricing": "node --test tests/pricing.test.mjs tests/store-quota.test.mjs"
+    "test:pricing": "node --test tests/pricing.test.mjs tests/store-quota.test.mjs",
+    "test:billing": "node --test tests/sse-usage.test.mjs tests/usage-log.test.mjs tests/pricing.test.mjs"
   },
   "engines": {
     "node": ">=20"

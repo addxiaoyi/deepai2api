@@ -6,7 +6,7 @@ import { existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-import { appendUsage, rotateUsageLog, summarizeUsage, tailUsage, usageLogPath } from "../src/usage-log.mjs";
+import { appendUsage, billUsage, exportRows, rotateUsageLog, summarizeUsage, tailUsage, toCsv, usageLogPath } from "../src/usage-log.mjs";
 
 function row(overrides = {}) {
   return {
@@ -132,4 +132,75 @@ test("轮转：没超上限不动", () => {
 test("轮转：没有文件也不报错", () => {
   const root = mkdtempSync(join(tmpdir(), "usage-"));
   assert.equal(rotateUsageLog(root, { maxMb: 1 }).rotated, false);
+});
+
+
+test("CSV 带表头和所有列", () => {
+  const csv = toCsv([row({ keyLabel: "k1" })]);
+  const lines = csv.trimEnd().split("\n");
+  assert.equal(lines.length, 2);
+  assert.ok(lines[0].startsWith("ts,requestId,keyLabel"));
+  assert.ok(lines[0].includes("costUSD"));
+});
+
+test("CSV 转义逗号和引号", () => {
+  const csv = toCsv([row({ keyLabel: 'has,comma', model: 'has"quote' })]);
+  const line = csv.trimEnd().split("\n")[1];
+  assert.ok(line.includes('"has,comma"'));
+  assert.ok(line.includes('"has""quote"'));
+});
+
+test("CSV 转义换行", () => {
+  const csv = toCsv([row({ keyLabel: "line1\nline2" })]);
+  assert.ok(csv.includes('"line1\nline2"'), "换行要包在引号里");
+});
+
+test("CSV 空值不炸", () => {
+  const csv = toCsv([{}]);
+  assert.equal(csv.trimEnd().split("\n").length, 2);
+});
+
+test("bill 按金额排序", () => {
+  const root = mkdtempSync(join(tmpdir(), "usage-"));
+  appendUsage(root, row({ keyLabel: "cheap", costUSD: 0.01 }));
+  appendUsage(root, row({ keyLabel: "pricey", costUSD: 5 }));
+  const bill = billUsage(root, { days: 1 });
+  assert.equal(bill.keys[0].key, "pricey");
+  assert.equal(bill.totalCost, 5.01);
+});
+
+test("bill 汇总 token 和失败数", () => {
+  const root = mkdtempSync(join(tmpdir(), "usage-"));
+  appendUsage(root, row({ keyLabel: "k", promptTokens: 10, completionTokens: 20, costUSD: 0.1 }));
+  appendUsage(root, row({ keyLabel: "k", status: 500, promptTokens: 1, completionTokens: 0, costUSD: 0 }));
+  const bill = billUsage(root, { days: 1 });
+  assert.equal(bill.keys[0].requests, 2);
+  assert.equal(bill.keys[0].failures, 1);
+  assert.equal(bill.keys[0].promptTokens, 11);
+  assert.equal(bill.keys[0].completionTokens, 20);
+});
+
+test("bill 记录首末时间", () => {
+  const root = mkdtempSync(join(tmpdir(), "usage-"));
+  const a = new Date(Date.now() - 2000).toISOString();
+  const b = new Date().toISOString();
+  appendUsage(root, row({ keyLabel: "k", ts: a }));
+  appendUsage(root, row({ keyLabel: "k", ts: b }));
+  const bill = billUsage(root, { days: 1 });
+  assert.equal(bill.keys[0].firstAt, a);
+  assert.equal(bill.keys[0].lastAt, b);
+});
+
+test("exportRows 按 key 过滤", () => {
+  const root = mkdtempSync(join(tmpdir(), "usage-"));
+  appendUsage(root, row({ keyLabel: "a" }));
+  appendUsage(root, row({ keyLabel: "b" }));
+  assert.equal(exportRows(root, { days: 1, key: "a" }).length, 1);
+});
+
+test("exportRows 按时间过滤", () => {
+  const root = mkdtempSync(join(tmpdir(), "usage-"));
+  appendUsage(root, row({ ts: new Date(Date.now() - 40 * 86400000).toISOString() }));
+  appendUsage(root, row());
+  assert.equal(exportRows(root, { days: 7 }).length, 1);
 });

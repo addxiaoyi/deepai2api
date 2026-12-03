@@ -25,8 +25,9 @@ import {
   stop as ohmyStop,
   writeConfig as writeOhmyConfig,
 } from "./ohmycaptcha.mjs";
-import { appendUsage, rotateUsageLog, summarizeUsage, tailUsage } from "./usage-log.mjs";
+import { appendUsage, billUsage, exportRows, rotateUsageLog, summarizeUsage, tailUsage, toCsv } from "./usage-log.mjs";
 import { costOf, readPricing, summarizePricing, writePricing } from "./pricing.mjs";
+import { createSseUsageParser } from "./sse-usage.mjs";
 import { createBreaker } from "./circuit.mjs";
 import {
   readPigeonwConfig,
@@ -917,9 +918,19 @@ export function createGateway({ config, lane, store, scheduler, log = () => {} }
       return;
     }
     res.writeHead(upstream.status, headers);
+
+    // 流式也要能算 token：用增量解析器从 SSE 帧里抠 usage，
+    // 不缓冲整个流（只维护一个 256KB 上限的滑动缓冲）。
+    const usageParser = onUsage ? createSseUsageParser() : null;
+    let streamedUsage = null;
+
     try {
       for await (const chunk of upstream.body) {
         if (res.writableEnded) break;
+        if (usageParser) {
+          const found = usageParser.push(chunk);
+          if (found) streamedUsage = found;
+        }
         if (!res.write(chunk)) {
           await new Promise((resolve) => {
             res.once("drain", resolve);
@@ -935,6 +946,12 @@ export function createGateway({ config, lane, store, scheduler, log = () => {} }
       }
     }
     if (!res.writableEnded) res.end();
+
+    if (usageParser) {
+      const tail = usageParser.flush();
+      if (tail) streamedUsage = tail;
+      if (streamedUsage) onUsage(streamedUsage);
+    }
   }
 
   /**
@@ -2485,6 +2502,39 @@ export function createGateway({ config, lane, store, scheduler, log = () => {} }
     if (path === "/api/admin/usage/summary" && req.method === "GET") {
       const days = Math.min(90, Math.max(1, Number(params.get("days") ?? 7)));
       return sendJson(res, 200, { ok: true, ...summarizeUsage(process.cwd(), { days }) });
+    }
+
+    if (path === "/api/admin/usage/bill" && req.method === "GET") {
+      const days = Math.min(365, Math.max(1, Number(params.get("days") ?? 30)));
+      return sendJson(res, 200, { ok: true, ...billUsage(process.cwd(), { days }) });
+    }
+
+    if (path === "/api/admin/usage/export" && req.method === "GET") {
+      const days = Math.min(365, Math.max(1, Number(params.get("days") ?? 30)));
+      const keyName = String(params.get("key") ?? "").trim();
+      const format = String(params.get("format") ?? "csv").toLowerCase();
+      const rows = exportRows(process.cwd(), { days, key: keyName });
+
+      if (format === "jsonl") {
+        const body = rows.map((row) => JSON.stringify(row)).join("\n") + (rows.length ? "\n" : "");
+        res.writeHead(200, {
+          "Content-Type": "application/x-ndjson; charset=utf-8",
+          "Content-Length": String(Buffer.byteLength(body)),
+          "Content-Disposition": `attachment; filename="usage-${days}d.jsonl"`,
+          "Cache-Control": "no-store",
+        });
+        return res.end(body);
+      }
+
+      const body = toCsv(rows);
+      res.writeHead(200, {
+        "Content-Type": "text/csv; charset=utf-8",
+        // BOM：Excel 打开中文不乱码
+        "Content-Length": String(Buffer.byteLength(`\uFEFF${body}`)),
+        "Content-Disposition": `attachment; filename="usage-${days}d.csv"`,
+        "Cache-Control": "no-store",
+      });
+      return res.end(`\uFEFF${body}`);
     }
 
     if (path === "/api/admin/usage/rotate" && req.method === "POST") {

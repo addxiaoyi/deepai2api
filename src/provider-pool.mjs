@@ -17,7 +17,7 @@ import { isNewerThan, withFileLock } from "./lock.mjs";
 
 // 并发写同一个池时 5s 不够（两台进程 + 慢盘），锁拿不到就等于丢写。
 // 放宽到 15s；仍然拿不到就抛错，不能静默丢。
-const POOL_LOCK_TIMEOUT_MS = 15_000;
+const POOL_LOCK_TIMEOUT_MS = 30_000;
 import { resolveEndpoints } from "./provider-catalog.mjs";
 
 const clamp = (value, min, max) => Math.min(max, Math.max(min, Number(value) || 0));
