@@ -32,7 +32,10 @@ import { UsageLedger } from "./usage-ledger.mjs";
 import { explainRanking, rankRoutes } from "./route-score.mjs";
 import { readWarmupConfig, policyForLine, summarizeWarmup, writeWarmupConfig } from "./warmup.mjs";
 import { croliLine } from "./line-croli.mjs";
+import { museLine } from "./line-muse.mjs";
+import { builderidLine } from "./line-builderid.mjs";
 import { CroliRelay } from "./croli-proxy.mjs";
+import { MuseRelay } from "./muse-relay.mjs";
 import { createCroliRoutes } from "./croli-admin.mjs";
 import { readWarmupState, runWarmupRound } from "./warmup-runner.mjs";
 import { summarizeRecovery } from "./recovery.mjs";
@@ -757,6 +760,8 @@ export function createGateway({ config, lane, store, scheduler, log = () => {} }
     // Croli：免费模型池，但要设备签名（4 个 x-croli-* 头），
     // 所以走自己的 relay（CroliRelay），不是通用 LineRelay。
     croliLine(),
+    // Muse：协议网关，注册后还要「租工作区」才可用；聊天 + 生图 + 生视频。
+    museLine(),
   ];
 
   // 审计脚本按**字面量**核对这张表（scripts/check-loop.mjs），改动时保持同步。
@@ -853,7 +858,9 @@ export function createGateway({ config, lane, store, scheduler, log = () => {} }
         line.id,
         line.id === "croli"
           ? new CroliRelay({ line, pool, log: (level, message) => log(level === "warn" ? "warn" : "info", message) })
-          : new LineRelay({ line, pool, log: (level, message) => log(level === "warn" ? "warn" : "info", message) }),
+          : line.id === "muse"
+            ? new MuseRelay({ line, pool, log: (level, message) => log(level === "warn" ? "warn" : "info", message) })
+            : new LineRelay({ line, pool, log: (level, message) => log(level === "warn" ? "warn" : "info", message) }),
       );
   }
   const lineById = (id) => OPENAI_LINES.find((line) => line.id === id) ?? null;
@@ -3456,10 +3463,12 @@ export function createGateway({ config, lane, store, scheduler, log = () => {} }
       deepai: () => null,
     };
     const fallbackMatch = /^\/api\/admin\/([a-z0-9-]+)\/(status|pool|keys|connect)$/.exec(path);
-    if (fallbackMatch && FALLBACK_POOLS[fallbackMatch[1]]) {
+    // linePools 里的线（含新接的 muse）也走这条路：白名单只为兼容老的特殊池，
+    // 新线不该每加一条就要改一次这张表。
+    if (fallbackMatch && (FALLBACK_POOLS[fallbackMatch[1]] || linePools.has(fallbackMatch[1]))) {
       const lineId = fallbackMatch[1];
       const action = fallbackMatch[2];
-      const pool = FALLBACK_POOLS[lineId]();
+      const pool = FALLBACK_POOLS[lineId] ? FALLBACK_POOLS[lineId]() : linePools.get(lineId);
       const stats = safeStats(pool);
       if (action === "status" && req.method === "GET") {
         return sendJson(res, 200, { ok: true, line: lineId, stats, fallback: true });
@@ -4509,6 +4518,23 @@ export function createGateway({ config, lane, store, scheduler, log = () => {} }
     if (await handleQuickworkRoutes(req, res, path)) return;
 
     // 六条 OpenAI 兼容线的反代面：/<line>/v1/*（鉴权在上面的 auth 里做过）
+    // Muse 媒体代取：上游签名地址会过期，也可能暴露账号，
+    // 所以对外只给 /muse/media/<hash>，由网关拿 token 再取一次。
+    if (path.startsWith("/muse/media/")) {
+      const key = path.slice("/muse/media/".length).split("?")[0];
+      const relay = lineRelays.get("muse");
+      const target = relay?.resolveMedia?.(key);
+      if (!target) return sendJson(res, 404, errorBody("媒体已过期或不存在。", "invalid_request_error", "media_not_found"));
+      const account = relay.acquire();
+      const upstream = await fetch(target, { headers: { authorization: `Bearer ${account.token}` } });
+      if (!upstream.ok) return sendJson(res, 502, errorBody(`媒体上游 ${upstream.status}。`, "upstream_error", "media_upstream"));
+      res.writeHead(200, {
+        "Content-Type": upstream.headers.get("content-type") ?? "application/octet-stream",
+        "Cache-Control": "private, max-age=600",
+      });
+      return res.end(Buffer.from(await upstream.arrayBuffer()));
+    }
+
     const relayLine = OPENAI_LINES.find((line) => path.startsWith(line.relayPrefix));
     if (relayLine && path.startsWith(relayLine.relayPrefix)) {
       // 让请求级统计知道这是哪条线的流量
