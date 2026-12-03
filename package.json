@@ -136,7 +136,9 @@
     "croli": "python tools/croli/import_cli.py",
     "test:croli": "python -m pytest tools/croli/tests --import-mode=importlib -q",
     "test:registerhub": "node --test tests/ip-score.test.mjs tests/proxy-pool.test.mjs tests/usage-ledger.test.mjs tests/net-guard.test.mjs tests/secrets.test.mjs",
-    "test:slider": "python -m pytest tools/slider/tests -q"
+    "test:slider": "python -m pytest tools/slider/tests -q",
+    "test:proxy-bridge": "node --test tests/proxy-bridge.test.mjs",
+    "test:mail-pool": "python -m pytest tools/mailhub/tests/test_pool.py tools/mailhub/tests/test_pooled.py -q"
   },
   "engines": {
     "node": ">=20"

@@ -144,11 +144,64 @@ track = build_track(distance, duration_ms=800)     # [TrackPoint(x, y, t), ...]
 | `tests/net-guard.test.mjs` | 33 |
 | `tests/secrets.test.mjs` | 15 |
 
-## 十一、还差什么
+## 十一、接线：邮箱池与代理池（已接）
+
+### 11.1 邮箱池 → mailhub
+
+`mailhub.providers.build()` 现在会看 `pool` 配置（或环境变量 `MAILHUB_POOL_DB`）：
+
+```python
+provider = build({
+    "provider": "imap",
+    "pool": {"db": "data/mail-pool.db", "provider": "imap"},
+})
+```
+
+返回的是 `PooledProvider`：
+
+| 阶段 | 行为 |
+| --- | --- |
+| `acquire()` | `pool.acquire(owner)` 领一个号 → 用这个地址造内层 provider |
+| `wait_code()` 成功 | `release(ok=True)` → 标记 `used`，不再分配给别的任务 |
+| `wait_code()` 失败 | `release(ok=False)` → `fail_count+1`，3 次自动 `disabled` |
+| `close()` 时还攥着租约 | 按失败释放 —— 宁可回池重试，也不要把号锁死 |
+
+池空抛 `POOL_EMPTY`，**不退回单邮箱**：悄悄复用同一个地址只会让平台立刻判撞号。
+
+CLI：
+
+```bash
+python -m mailhub pool stats
+python -m mailhub pool import --file mails.txt --provider outlook
+python -m mailhub pool list --status available
+python -m mailhub pool reap        # 回收超时租约
+```
+
+### 11.2 代理池 → 注册机
+
+注册机是独立子进程，没有 HTTP 客户端，只认 `--proxy` 参数或文件。中间加了一层桥 `src/proxy-bridge.mjs`：
+
+| 函数 | 用途 |
+| --- | --- |
+| `pickForRegistrar(root, {count, exclude})` | 轮询挑 N 条可用代理，返回 `scheme://user:pass@host:port` |
+| `exportProxyList(root, {count})` | 写 `data/proxies.txt`（一行一条，**0600**） |
+| `findByEndpoint(root, "host:port")` | 反查某条代理，排障用 |
+
+接口：
+
+```bash
+GET  /api/admin/proxies/pool/pick?count=3      # 返回值已脱敏成 //***@
+POST /api/admin/proxies/pool/export {"count":0} # 写 data/proxies.txt
+```
+
+autopilot 每轮自动刷一次 `data/proxies.txt`，保证注册机拿到的是**当前健康**的那批，而不是三天前的快照。
+
+> 为什么 pick 接口脱敏、export 不脱敏：前者是 HTTP 响应（会进浏览器/日志），
+> 后者是落盘给同机子进程读的文件（0600）。密码只在必要的地方出现。
+
+## 十二、还差什么
 
 | 项 | 说明 |
 | --- | --- |
-| **邮箱池接进 mailhub 主流程** | `MailPool` 现在能用，但 `mailhub/providers.py` 还没改成「先从池里领号」 |
-| **代理池接进注册机** | `ProxyPool` 可用，注册机仍读 `data/proxies.json` |
 | **AI Agent** | 见 §四，刻意不接 |
 | **Studio UI** | RegisterHub 的 Web 工作台没有搬；本项目的面板是 Open WebUI fork |

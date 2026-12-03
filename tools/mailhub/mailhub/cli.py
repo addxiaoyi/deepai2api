@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import sys
 from pathlib import Path
 
@@ -100,9 +101,55 @@ def cmd_parse(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_pool(args: argparse.Namespace) -> int:
+    """邮箱池：看状态 / 批量导入 / 回收过期租约。"""
+    from .pool import MailPool, MailPoolError
+
+    try:
+        pool = MailPool(args.db)
+    except MailPoolError as exc:
+        print(json.dumps({"ok": False, "code": exc.code, "error": str(exc)}, ensure_ascii=False))
+        return 2
+
+    try:
+        if args.pool_action == "stats":
+            print(json.dumps({"ok": True, **pool.stats()}, ensure_ascii=False))
+            return 0
+
+        if args.pool_action == "list":
+            rows = pool.list(status=args.status, limit=args.limit)
+            print(json.dumps({"ok": True, "accounts": [{"address": r.address, "status": r.status, "failCount": r.fail_count} for r in rows]}, ensure_ascii=False))
+            return 0
+
+        if args.pool_action == "import":
+            text = Path(args.file).read_text(encoding="utf-8") if args.file else ""
+            rows = [line.strip() for line in text.splitlines() if line.strip() and not line.startswith("#")]
+            result = pool.add_many(rows, provider=args.provider)
+            print(json.dumps({"ok": True, **result}, ensure_ascii=False))
+            return 0
+
+        if args.pool_action == "reap":
+            print(json.dumps({"ok": True, "reaped": pool.reap_expired()}, ensure_ascii=False))
+            return 0
+    finally:
+        pool.close()
+
+    print(json.dumps({"ok": False, "error": f"未知操作 {args.pool_action}"}, ensure_ascii=False))
+    return 2
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="mailhub", description="统一邮箱层")
     sub = parser.add_subparsers(dest="command", required=True)
+
+    p_pool = sub.add_parser("pool", help="邮箱池：stats / list / import / reap")
+    p_pool.add_argument("pool_action", choices=["stats", "list", "import", "reap"])
+    p_pool.add_argument("--db", default=os.environ.get("MAILHUB_POOL_DB", "data/mail-pool.db"))
+    p_pool.add_argument("--file", default="")
+    p_pool.add_argument("--provider", default="imap")
+    p_pool.add_argument("--status", default="")
+    p_pool.add_argument("--limit", type=int, default=50)
+    p_pool.set_defaults(func=cmd_pool)
 
     def common(p: argparse.ArgumentParser) -> None:
         p.add_argument("--provider", default="manual")

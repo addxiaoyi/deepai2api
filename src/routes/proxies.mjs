@@ -7,6 +7,7 @@
 // 面板只拿得到打码令牌，撤销/删除靠 name 或 token。
 
 import { scoreBatch, scoreIp } from "../ip-score.mjs";
+import { exportProxyList, pickForRegistrar } from "../proxy-bridge.mjs";
 
 export function createProxyRoutes(ctx) {
   const {
@@ -159,6 +160,33 @@ export function createProxyRoutes(ctx) {
           error: item.error ?? null,
         })),
       });
+    }
+
+    // 代理池 → 注册机：把可用代理导成 --proxy 能吃的列表 / 文件。
+    // 注册机每次启动前会来这里取，而不是自己去读某份静态配置。
+    if (path === "/api/admin/proxies/pool/pick" && req.method === "GET") {
+      const count = Math.min(50, Math.max(1, Number(new URL(req.url, "http://x").searchParams.get("count") ?? 1)));
+      const list = pickForRegistrar(process.cwd(), { count, log });
+      // 返回值**脱敏**：这是 HTTP 响应，不能把代理密码发给前端。
+      return sendJson(res, 200, {
+        ok: true,
+        count: list.length,
+        // 只回 host:port 形态，够面板显示「取到了几条」
+        proxies: list.map((url) => url.replace(/\/\/[^@/]*@/, "//***@")),
+      });
+    }
+
+    if (path === "/api/admin/proxies/pool/export" && req.method === "POST") {
+      let body = {};
+      try {
+        body = await readJson(req);
+      } catch {
+        body = {};
+      }
+      const count = Math.min(5000, Math.max(0, Number(body.count ?? 0) || 0));
+      const result = exportProxyList(process.cwd(), { count, log });
+      log("info", `proxies: 导出 ${result.count} 条到 ${result.path}`);
+      return sendJson(res, 200, { ok: true, ...result });
     }
 
     // 出口 IP 纯净度：给每条代理打 S/A/B/C/D。

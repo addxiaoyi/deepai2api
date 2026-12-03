@@ -543,6 +543,19 @@ async function probeKeys(config) {
 }
 
 /**
+ * 把代理池导出成注册机能直接读的 `data/proxies.txt`。
+ *
+ * 注册机是独立子进程，没有 HTTP 客户端，只能读文件或命令行参数。
+ * 每轮刷一次，保证它拿到的是当前「健康」的那批，而不是三天前的快照。
+ */
+async function syncProxyList(config) {
+  const result = await api("/api/admin/proxies/pool/export", { method: "POST", body: { count: Number(config.proxyExportLimit ?? 0) } });
+  if (result.status !== 200) return { skipped: true, status: result.status };
+  if (result.body?.count) log(`代理清单已刷新：${result.body.count} 条`);
+  return { count: result.body?.count ?? 0, path: result.body?.path ?? "" };
+}
+
+/**
  * 自动恢复：探活隔离/下线的号，能通就放回池里。
  *
  * 和养号的区别：养号是「预防」（号还活着，保持活跃），
@@ -748,6 +761,7 @@ async function tick() {
   round.keyBudgets = await checkKeyBudgets(config);
   round.warmup = await warmAccounts(config);
   round.recovery = await recoverAccounts(config);
+  round.proxies = await syncProxyList(config);
   round.pools = await replenish(config);
   round.rotate = rotateLogs(config);
   round.exports = cleanupExports(config);
@@ -774,6 +788,7 @@ async function tick() {
       `，打码 ${round.ohmy?.running ? "OK" : "停"}` +
       `，养号 ${round.warmup?.ran ?? 0}` +
       `，捞回 ${round.recovery?.recovered ?? 0}` +
+      `，代理 ${round.proxies?.count ?? 0}` +
       `，data ${round.dataMb}MB`,
   );
   return round;

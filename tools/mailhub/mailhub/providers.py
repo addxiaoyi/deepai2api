@@ -589,8 +589,48 @@ class DuckMailProvider(MailProvider):
 
 
 def build(config: dict[str, Any] | None = None, *, transport: Any = None) -> MailProvider:
-    """按配置造 provider。配置缺省时读环境变量。"""
+    """按配置造 provider。配置缺省时读环境变量。
+
+    如果配置里带 ``pool``（或环境变量 ``MAILHUB_POOL_DB``），先包一层
+    :class:`PooledProvider`：每次 acquire 从邮箱池领一个号，用完按结果释放。
+    池为空就抛 POOL_EMPTY —— 比悄悄退回单邮箱、然后被平台判撞号要好。
+    """
     cfg = dict(config or {})
+
+    pool_cfg = cfg.get("pool")
+    pool_db = ""
+    if isinstance(pool_cfg, dict):
+        pool_db = str(pool_cfg.get("db") or "").strip()
+    elif isinstance(pool_cfg, str):
+        pool_db = pool_cfg.strip()
+    pool_db = pool_db or str(os.environ.get("MAILHUB_POOL_DB", "")).strip()
+
+    if pool_db:
+        from .pool import MailPool
+        from .pooled import PooledProvider
+
+        inner_name = (
+            (pool_cfg.get("provider") if isinstance(pool_cfg, dict) else "")
+            or cfg.get("provider")
+            or os.environ.get("MAIL_PROVIDER")
+            or "imap"
+        )
+        inner_name = str(inner_name).strip().lower()
+        lease_owner = (
+            (pool_cfg.get("owner") if isinstance(pool_cfg, dict) else "")
+            or os.environ.get("MAILHUB_LEASE_OWNER", "")
+            or f"pid-{os.getpid()}"
+        )
+
+        def factory(address: str, _name: str = inner_name) -> MailProvider:
+            inner_cfg = {k: v for k, v in cfg.items() if k != "pool"}
+            inner_cfg["provider"] = _name
+            inner_cfg["address"] = address
+            inner_cfg.setdefault("user", address)
+            return build(inner_cfg, transport=transport)
+
+        pool = MailPool(pool_db)
+        return PooledProvider(pool, factory, owner=str(lease_owner))
     provider = str(cfg.get("provider") or os.environ.get("MAIL_PROVIDER") or "manual").strip().lower()
 
     if provider in ("manual", "none", ""):
