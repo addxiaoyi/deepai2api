@@ -234,7 +234,74 @@ PUT /api/admin/smshub/chain          # 整条覆盖
 注册机侧 `build_provider(..., chain=[...])` 会造一个 `ProviderChain`，
 `acquire / wait_code / release` 都按 handle 路由回原来那家。
 
-## 九、下一步
+## 九、按「每次成功成本」选线路
+
+### 为什么不能只看库存
+
+同一个服务在不同线路上差别很大。真实数据（1024SMS apple/usa，2026-12 抓的）：
+
+| 线路 | 库存 | 成功率 | 单价 | **每次成功成本** |
+| --- | --- | --- | --- | --- |
+| virtual8 | 34,948 | 47.6% | $0.20 | **$0.42** |
+| virtual51 | 46,831 | 47.47% | $0.20 | $0.42 |
+| virtual63 | 360 | 48.56% | $0.22 | $0.45 |
+| route-h | **949,107** | 32.12% | $0.20 | $0.62 |
+| virtual28 | 90,311 | 0（无数据） | $0.38 | $1.27（估算） |
+| virtual58 | 0 | — | $0.40 | — |
+
+`route-h` 库存最大（94 万），但**每次成功要 $0.62**，比 virtual8 贵 47%。
+接码按次扣钱、失败多数不退，所以「库存最多」和「最便宜」经常是反的。
+
+### 公式
+
+```
+每次成功成本 = 单价 ÷ 成功率
+```
+
+成功率缺失（`null` 或 `0`）时用保守假设 30% 估算，并在结果里标 `estimatedRate: true` ——
+`rate: 0` 更像「样本不足」而不是「真的 0%」，直接排除会把好线路误杀。
+
+### 接口
+
+```bash
+GET /api/admin/smshub/routes?service=apple&country=usa
+```
+
+```json
+{
+  "hint": "推荐 virtual8：单价 $0.2，成功率 47.6%，每次成功约 $0.4202。",
+  "ranked": [
+    { "rank": 1, "id": "virtual8", "stock": 34948, "effectiveRatePct": 47.6, "expectedCost": 0.4202, "inStock": true },
+    { "rank": 4, "id": "route-h", "stock": 949107, "effectiveRatePct": 32.12, "expectedCost": 0.6226, "inStock": true }
+  ],
+  "best": { "id": "virtual8" }
+}
+```
+
+无库存的排在最后但**仍然保留** —— 面板要能看到「现在没货」，而不是整条消失。
+
+### 注册机侧
+
+`tools/sms1024` 的 `_pick_route` 用同一个公式（`ASSUMED_RATE = 0.3` 与 JS 侧对齐）：
+
+```python
+usable.sort(key=lambda item: (item[0], -item[1]))   # 先成本，再库存
+```
+
+`config.route` 显式指定时仍然优先 —— 手工指定应该盖过自动打分。
+
+实测排序：
+
+```
+1. virtual8   库存 34948    47.6%   ← 推荐
+2. virtual51  库存 46831    47.47%
+3. virtual63  库存 360      48.56%
+4. route-h    库存 949107   32.12%  ← 库存最大，但排第 4
+5. virtual28  库存 90311    30%(估算)
+6. virtual58  库存 0
+```
+
+## 十、下一步
 
 | 项 | 说明 |
 | --- | --- |

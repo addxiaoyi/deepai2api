@@ -96,27 +96,50 @@ class Sms1024Provider:
         key = str(service or "").strip().lower()
         return self.services.get(key, key)
 
+    # 成功率缺失时的保守假设（和 src/route-score.mjs 的 DEFAULT_ASSUMED_RATE 对齐）
+    ASSUMED_RATE = 0.3
+
+    def _expected_cost(self, row: dict[str, Any]) -> float:
+        """每次成功成本 = 单价 / 成功率。
+
+        库存大但成功率低的线路其实更贵 —— 接码按次扣钱，失败多数不退。
+        """
+        try:
+            price = float(row.get("price") or 0)
+        except (TypeError, ValueError):
+            price = 0.0
+        if price <= 0:
+            return float("inf")
+        try:
+            rate_pct = float(row.get("rate"))
+        except (TypeError, ValueError):
+            rate_pct = 0.0
+        rate = rate_pct / 100 if rate_pct > 0 else self.ASSUMED_RATE
+        rate = min(1.0, max(0.01, rate))
+        return price / rate
+
     def _pick_route(self, service_id: str, country: str) -> tuple[str, float]:
-        """选线路：优先 config.route，否则挑库存最多的一条。"""
+        """选线路：优先 config.route，否则按「每次成功成本」最低。"""
         if self.route:
             return self.route, 0.0
         try:
             routes = self.client.routes(service_id, country)
         except Sms1024Error:
             return "", 0.0
+
         usable = []
         for row in routes:
-            stock = row.get("stock", row.get("available", 0))
             try:
-                stock = int(stock)
+                stock = int(row.get("stock", row.get("available", 0)) or 0)
             except (TypeError, ValueError):
                 stock = 0
             if stock > 0:
-                usable.append((stock, row))
+                usable.append((self._expected_cost(row), stock, row))
         if not usable:
             return "", 0.0
-        usable.sort(key=lambda item: item[0], reverse=True)
-        best = usable[0][1]
+        # 先按成本升序，成本相同再按库存降序
+        usable.sort(key=lambda item: (item[0], -item[1]))
+        best = usable[0][2]
         route_id = str(best.get("id") or best.get("route") or "")
         price = float(best.get("price") or 0)
         return route_id, price

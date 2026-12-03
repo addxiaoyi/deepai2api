@@ -266,3 +266,64 @@ def test_provider_release_swallows_errors():
 def test_provider_replace_returns_new_handle():
     p = provider_for(lambda r: httpx.Response(200, json={"order": {"id": "o2"}}))
     assert p.replace("o1") == "o2"
+
+
+# ---------------------------------------------------------------- 线路选择
+
+
+APPLE_ROUTES = [
+    {"id": "virtual28", "stock": 90311, "rate": 0, "price": 0.38},
+    {"id": "virtual51", "stock": 46832, "rate": 47.47, "price": 0.2},
+    {"id": "virtual58", "stock": 0, "rate": None, "price": 0.4},
+    {"id": "virtual63", "stock": 360, "rate": 48.56, "price": 0.22},
+    {"id": "virtual8", "stock": 34948, "rate": 47.6, "price": 0.2},
+    {"id": "route-h", "stock": 948363, "rate": 32.12, "price": 0.2},
+]
+
+
+def test_expected_cost_basic():
+    p = provider_for(lambda r: httpx.Response(200, json={}))
+    assert p._expected_cost({"price": 0.2, "rate": 50}) == 0.4
+
+
+def test_expected_cost_missing_rate_uses_assumption():
+    p = provider_for(lambda r: httpx.Response(200, json={}))
+    cost = p._expected_cost({"price": 0.3, "rate": None})
+    assert abs(cost - 0.3 / p.ASSUMED_RATE) < 1e-9
+
+
+def test_expected_cost_zero_price_is_infinite():
+    p = provider_for(lambda r: httpx.Response(200, json={}))
+    assert p._expected_cost({"price": 0}) == float("inf")
+
+
+def test_pick_route_prefers_low_cost_not_high_stock():
+    def handler(request):
+        if request.url.path.endswith("/routes"):
+            return httpx.Response(200, json={"routes": APPLE_ROUTES})
+        return httpx.Response(404, json={})
+
+    p = provider_for(handler)
+    route_id, _ = p._pick_route("apple", "usa")
+    assert route_id == "virtual8", "0.20/0.476 比 route-h 的 0.20/0.3212 便宜"
+
+
+def test_pick_route_skips_out_of_stock():
+    def handler(request):
+        return httpx.Response(200, json={"routes": [{"id": "empty", "stock": 0, "rate": 99, "price": 0.01}]})
+
+    p = provider_for(handler)
+    assert p._pick_route("apple", "usa") == ("", 0.0)
+
+
+def test_pick_route_respects_explicit_route():
+    p = provider_for(lambda r: httpx.Response(200, json={}), route="virtual63")
+    assert p._pick_route("apple", "usa") == ("virtual63", 0.0)
+
+
+def test_pick_route_survives_api_error():
+    def handler(request):
+        raise httpx.ConnectError("down")
+
+    p = provider_for(handler)
+    assert p._pick_route("apple", "usa") == ("", 0.0)

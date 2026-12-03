@@ -28,6 +28,7 @@ import {
 import { appendUsage, billUsage, exportRows, rotateUsageLog, summarizeUsage, tailUsage, toCsv } from "./usage-log.mjs";
 import { costOf, readPricing, summarizePricing, writePricing } from "./pricing.mjs";
 import { createSseUsageParser } from "./sse-usage.mjs";
+import { explainRanking, rankRoutes } from "./route-score.mjs";
 import { createBreaker } from "./circuit.mjs";
 import {
   readPigeonwConfig,
@@ -3571,6 +3572,37 @@ export function createGateway({ config, lane, store, scheduler, log = () => {} }
       row.assigned = Array.from(new Set([...(row.assigned ?? []), line]));
       writeDomainPool(process.cwd(), pool);
       return sendJson(res, 200, { ok: true, fqdn, assigned: row.assigned });
+    }
+
+    // ------------------------------------------- 线路比价（按每次成功成本排）
+    // 库里大但成功率低的线路其实更贵。这里按「单价 ÷ 成功率」排，直接给结论。
+    if (path === "/api/admin/smshub/routes" && req.method === "GET") {
+      // 这里没有 `params`（那是 handleAdmin 的局部变量），自己解析
+      const query = new URL(req.url, "http://127.0.0.1").searchParams;
+      const service = String(query.get("service") ?? "apple").trim();
+      const country = String(query.get("country") ?? "usa").trim();
+      const assumedRate = Number(query.get("assumedRate") ?? 0.3);
+      try {
+        const upstream = await fetch(
+          `https://1024sms.com/api/member/sms/routes?product=${encodeURIComponent(service)}&country=${encodeURIComponent(country)}`,
+          { headers: { Accept: "application/json", "User-Agent": "dcg-gateway/1.0" }, signal: AbortSignal.timeout(20_000) },
+        );
+        if (!upstream.ok) {
+          return sendJson(res, 502, errorBody(`1024SMS 线路查询失败：HTTP ${upstream.status}`, "server_error", "upstream_error"));
+        }
+        const data = await upstream.json().catch(() => ({}));
+        const rows = rankRoutes(data?.routes ?? [], { assumedRate });
+        return sendJson(res, 200, {
+          ok: true,
+          service,
+          country,
+          ranked: rows,
+          best: rows.find((row) => row.inStock) ?? null,
+          hint: explainRanking(rows),
+        });
+      } catch (cause) {
+        return sendJson(res, 502, errorBody(`1024SMS 线路查询失败：${cause?.message ?? cause}`, "server_error", "upstream_error"));
+      }
     }
 
     // ------------------------------------------------------ 短信通道链（主备）
