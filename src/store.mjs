@@ -198,6 +198,15 @@ export class Store {
     return true;
   }
 
+  /** 改令牌额度（面板/CLI 都能用）。传 {limits} 会整体覆盖。 */
+  updateKeyLimits(id, limits) {
+    const key = this.findKeyById(id);
+    if (!key) return null;
+    key.limits = normalizeLimits(limits);
+    this.saveNow();
+    return publicKey(key);
+  }
+
   deleteKey(id) {
     const before = this.state.keys.length;
     this.state.keys = this.state.keys.filter((k) => k.id !== id);
@@ -217,10 +226,34 @@ export class Store {
    * limits. Rate limiting is per-process sliding window: enough for a single
    * gateway instance, and it never blocks the first request of a window.
    */
-  touchKey(id, { tokens = 0, now = Date.now() } = {}) {
+  touchKey(id, { tokens = 0, model = "", line = "", now = Date.now() } = {}) {
     const key = this.findKeyById(id);
     if (!key) return { allowed: false, reason: "unknown" };
     const limits = normalizeLimits(key.limits);
+
+    // 过期
+    if (limits.expiresAt && Date.parse(limits.expiresAt) <= now) {
+      return { allowed: false, reason: "expired", expiresAt: limits.expiresAt };
+    }
+    // 累计请求数（最可靠的一种额度）
+    if (limits.totalRequests > 0 && (key.requests ?? 0) >= limits.totalRequests) {
+      return { allowed: false, reason: "quota_exhausted", used: key.requests ?? 0, limit: limits.totalRequests };
+    }
+    // 累计 token 预算（借鉴 one-api 的令牌额度）
+    if (limits.totalTokens > 0) {
+      const used = (key.promptTokens ?? 0) + (key.completionTokens ?? 0);
+      if (used >= limits.totalTokens) {
+        return { allowed: false, reason: "quota_exhausted", used, limit: limits.totalTokens };
+      }
+    }
+    // 模型 / 线路白名单
+    if (model && !matchesAny(model, limits.allowedModels)) {
+      return { allowed: false, reason: "model_not_allowed", model };
+    }
+    if (line && !matchesAny(line, limits.allowedLines)) {
+      return { allowed: false, reason: "line_not_allowed", line };
+    }
+
     key.window = key.window ?? { startedAt: now, count: 0 };
     if (now - key.window.startedAt >= 60_000) key.window = { startedAt: now, count: 0 };
     if (limits.rpm > 0 && key.window.count >= limits.rpm) {
@@ -242,6 +275,24 @@ export class Store {
     // Counters only: batched, so a burst of requests costs one write.
     this.save();
     return { allowed: true };
+  }
+
+  /**
+   * 请求结束后记 token 用量。
+   *
+   * 和 touchKey 分开：touchKey 在请求**前**判额度，那时还不知道这次会用多少；
+   * 用量要等上游返回 usage 才有。写盘走 save()（合并写），不会每个请求都 fsync。
+   */
+  recordKeyUsage(id, { promptTokens = 0, completionTokens = 0 } = {}) {
+    const key = this.findKeyById(id);
+    if (!key) return false;
+    const prompt = Math.max(0, Number(promptTokens) || 0);
+    const completion = Math.max(0, Number(completionTokens) || 0);
+    if (!prompt && !completion) return false;
+    key.promptTokens = (key.promptTokens ?? 0) + prompt;
+    key.completionTokens = (key.completionTokens ?? 0) + completion;
+    this.save();
+    return true;
   }
 
   /* --------------------------------------------------------------- sessions */
@@ -350,11 +401,28 @@ export class Store {
 
 function normalizeLimits(limits) {
   const value = limits ?? {};
+  const list = (input) => (Array.isArray(input) ? input.map((row) => String(row).trim()).filter(Boolean) : []);
   return {
     rpm: Number.isFinite(Number(value.rpm)) ? Math.max(0, Number(value.rpm)) : 0,
     dailyRequests: Number.isFinite(Number(value.dailyRequests)) ? Math.max(0, Number(value.dailyRequests)) : 0,
     concurrent: Number.isFinite(Number(value.concurrent)) ? Math.max(0, Number(value.concurrent)) : 0,
+    // 累计请求数上限（0 = 不限）。不依赖上游返回 usage，最可靠。
+    totalRequests: Number.isFinite(Number(value.totalRequests)) ? Math.max(0, Number(value.totalRequests)) : 0,
+    // 累计 token 上限（0 = 不限）。只有上游返回 usage 时才计得准。
+    totalTokens: Number.isFinite(Number(value.totalTokens)) ? Math.max(0, Number(value.totalTokens)) : 0,
+    // 过期时间（null = 永久）
+    expiresAt: value.expiresAt ? String(value.expiresAt) : null,
+    // 白名单：空数组 = 不限。按前缀匹配，`gpt-` 能匹配 `gpt-6-luna`。
+    allowedModels: list(value.allowedModels),
+    allowedLines: list(value.allowedLines),
   };
+}
+
+/** 前缀匹配：model 允许 `gpt-` 这种写法。 */
+function matchesAny(value, patterns) {
+  if (!patterns.length) return true;
+  const text = String(value ?? "");
+  return patterns.some((pattern) => text === pattern || text.startsWith(pattern.endsWith("*") ? pattern.slice(0, -1) : pattern));
 }
 
 function publicKey(key) {
@@ -369,6 +437,13 @@ function publicKey(key) {
     completionTokens: key.completionTokens ?? 0,
     revoked: key.revoked === true,
     limits: normalizeLimits(key.limits),
+    // 剩余额度：面板直接显示，不用自己算
+    remainingTokens: (() => {
+      const limits = normalizeLimits(key.limits);
+      if (!limits.totalTokens) return null;
+      const used = (key.promptTokens ?? 0) + (key.completionTokens ?? 0);
+      return Math.max(0, limits.totalTokens - used);
+    })(),
   };
 }
 

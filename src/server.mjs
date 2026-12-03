@@ -25,6 +25,8 @@ import {
   stop as ohmyStop,
   writeConfig as writeOhmyConfig,
 } from "./ohmycaptcha.mjs";
+import { appendUsage, rotateUsageLog, summarizeUsage, tailUsage } from "./usage-log.mjs";
+import { createBreaker } from "./circuit.mjs";
 import {
   readPigeonwConfig,
   solveOnce as pigeonwSolveOnce,
@@ -232,6 +234,12 @@ export function createGateway({ config, lane, store, scheduler, log = () => {} }
 
   // OhMyCaptcha 安装是几分钟的活，只能后台跑；这里存进度给面板轮询
   const ohmyJob = { running: false, ok: null, steps: [], startedAt: null, finishedAt: null, error: null };
+
+  // 每条线一个熔断器：整条线上游挂了的时候，别让每个请求都等超时
+  const breaker = createBreaker({
+    failureThreshold: Number(config.breakerThreshold ?? 5),
+    openMs: Number(config.breakerOpenMs ?? 60_000),
+  });
   const latencyFor = (lineId) => {
     if (!latency.byLine.has(lineId)) latency.byLine.set(lineId, makeHistogram());
     return latency.byLine.get(lineId);
@@ -761,14 +769,29 @@ export function createGateway({ config, lane, store, scheduler, log = () => {} }
   };
 
   /** Count the request against the key's limits; returns null when allowed. */
-  const enforceKeyLimits = (auth) => {
+  const enforceKeyLimits = (auth, req = null) => {
     if (auth.kind !== "key") return null;
+    // 审计日志要知道是哪个 key，挂到 req 上
+    if (req) req.authKeyId = auth.keyId;
     const verdict = store.touchKey(auth.keyId);
     if (verdict.allowed) return null;
-    const reason = verdict.reason === "rate_limit" ? "该 Key 触发每分钟调用上限。" : "该 Key 已用完当日调用额度。";
+    const reason =
+      verdict.reason === "rate_limit"
+        ? "该 Key 触发每分钟调用上限。"
+        : verdict.reason === "expired"
+          ? `该 Key 已于 ${verdict.expiresAt} 过期。`
+          : verdict.reason === "quota_exhausted"
+            ? `该 Key 额度已用尽（${verdict.used}/${verdict.limit}）。`
+            : verdict.reason === "model_not_allowed"
+              ? `该 Key 不允许调用模型 ${verdict.model}。`
+              : verdict.reason === "line_not_allowed"
+                ? `该 Key 不允许走线路 ${verdict.line}。`
+                : "该 Key 已用完当日调用额度。";
+    const status = verdict.reason === "model_not_allowed" || verdict.reason === "line_not_allowed" ? 403 : 429;
+    const type = status === 403 ? "permission_error" : "rate_limit_error";
     return {
-      status: 429,
-      body: errorBody(reason, "rate_limit_error", verdict.reason),
+      status,
+      body: errorBody(reason, type, verdict.reason),
       headers: verdict.retryAfterMs ? { "Retry-After": String(Math.ceil(verdict.retryAfterMs / 1000)) } : {},
     };
   };
@@ -937,6 +960,8 @@ export function createGateway({ config, lane, store, scheduler, log = () => {} }
     }
     const resolved = await resolveModel(model);
     payload.model = resolved.model;
+    req.modelName = resolved.model;
+    req.wasStream = payload.stream === true;
     bump(resolved.model);
     if (resolved.fallback) log("warn", `model ${model ? JSON.stringify(model) : "(missing)"} -> ${resolved.model} (fallback)`);
 
@@ -2360,6 +2385,37 @@ export function createGateway({ config, lane, store, scheduler, log = () => {} }
       });
     }
 
+    /* --------------------------------------------- 用量审计 / 熔断（闭环） */
+    if (path === "/api/admin/usage" && req.method === "GET") {
+      const limit = Math.min(2000, Math.max(1, Number(params.get("limit") ?? 200)));
+      return sendJson(res, 200, { ok: true, entries: tailUsage(process.cwd(), { limit }) });
+    }
+
+    if (path === "/api/admin/usage/summary" && req.method === "GET") {
+      const days = Math.min(90, Math.max(1, Number(params.get("days") ?? 7)));
+      return sendJson(res, 200, { ok: true, ...summarizeUsage(process.cwd(), { days }) });
+    }
+
+    if (path === "/api/admin/usage/rotate" && req.method === "POST") {
+      const result = rotateUsageLog(process.cwd(), { maxMb: Number(config.usageLogMaxMb ?? 64) });
+      return sendJson(res, 200, { ok: true, ...result });
+    }
+
+    if (path === "/api/admin/circuit" && req.method === "GET") {
+      return sendJson(res, 200, { ok: true, lines: breaker.snapshot() });
+    }
+
+    if (path === "/api/admin/circuit/reset" && req.method === "POST") {
+      let body = {};
+      try {
+        body = await readJson(req);
+      } catch {
+        body = {};
+      }
+      breaker.reset(String(body.line ?? "").trim() || undefined);
+      return sendJson(res, 200, { ok: true, lines: breaker.snapshot() });
+    }
+
     /* ------------------------------------------------- OhMyCaptcha 本地打码 */
     if (path === "/api/admin/captcha/ohmy" && req.method === "GET") {
       try {
@@ -2990,6 +3046,19 @@ export function createGateway({ config, lane, store, scheduler, log = () => {} }
       const key = store.addKey({ label: body.label, hash: minted.hash, prefix: minted.prefix, limits: body.limits });
       log("info", `minted key ${key.prefix}… (${key.label})`);
       return sendJson(res, 201, { ok: true, key: minted.plaintext, record: key, state: await adminState() });
+    }
+
+    const keyLimitsMatch = /^\/api\/admin\/keys\/([^/]+)\/limits$/.exec(path);
+    if (keyLimitsMatch && (req.method === "POST" || req.method === "PATCH")) {
+      let body;
+      try {
+        body = await readJson(req);
+      } catch (cause) {
+        return fail(res, cause);
+      }
+      const updated = store.updateKeyLimits(keyLimitsMatch[1], body.limits ?? body);
+      if (!updated) return sendJson(res, 404, errorBody("没有这个 Key。", "invalid_request_error", "not_found"));
+      return sendJson(res, 200, { ok: true, key: updated });
     }
 
     if (path === "/api/admin/keys" && req.method === "GET") {
@@ -3796,7 +3865,7 @@ export function createGateway({ config, lane, store, scheduler, log = () => {} }
       }
     }
 
-    const limited = enforceKeyLimits(auth);
+    const limited = enforceKeyLimits(auth, req);
     if (limited) return sendJson(res, limited.status, limited.body, limited.headers);
 
     // AWS Quick 会话中继：/quickwork/v1/* → 该会话自己的本地 outpost
@@ -3825,10 +3894,31 @@ export function createGateway({ config, lane, store, scheduler, log = () => {} }
           ),
         );
       }
+      // 熔断：整条线上游挂了的时候，别让每个请求都等超时
+      const gate = breaker.allow(relayLine.id);
+      if (!gate.allowed) {
+        release();
+        res.setHeader("Retry-After", String(Math.max(1, Math.ceil((gate.retryAfterMs ?? 1000) / 1000))));
+        return sendJson(
+          res,
+          503,
+          errorBody(
+            `线路 ${relayLine.id} 正在熔断（连续失败过多），${Math.ceil((gate.retryAfterMs ?? 0) / 1000)} 秒后重试。`,
+            "server_error",
+            "circuit_open",
+          ),
+        );
+      }
+
       // 释放挂事件而不是 try/finally：下面有十几个 return，
       // 漏一个就永久占着并发位，最后全线 429
       res.once("close", release);
-      res.once("finish", release);
+      res.once("finish", () => {
+        release();
+        // 5xx 算线路故障；4xx 是调用方的问题，不该拖累熔断
+        if (res.statusCode >= 500) breaker.failure(relayLine.id, `HTTP ${res.statusCode}`);
+        else breaker.success(relayLine.id);
+      });
 
       // relayPrefix 自带结尾斜杠，slice 出来的就已经带前导斜杠。
       // 以前这里又拼了一个 "/"，得到 "//models" —— 大多数上游能忍，
@@ -4000,6 +4090,34 @@ export function createGateway({ config, lane, store, scheduler, log = () => {} }
           const lineId = req.relayLine?.id;
           if (lineId) observe(latencyFor(lineId), elapsed);
         }
+        // 审计日志：只记 API 面，不记管理面轮询（否则日志全是 /api/admin/lines）
+        if (!isAdminPath) {
+          const lineId = req.relayLine?.id ?? "";
+          let keyLabel = "";
+          if (req.authKeyId) {
+            try {
+              keyLabel = store.findKeyById(req.authKeyId)?.label ?? "";
+            } catch {
+              keyLabel = "";
+            }
+          }
+          appendUsage(process.cwd(), {
+            ts: new Date().toISOString(),
+            requestId,
+            keyId: req.authKeyId ?? "",
+            keyLabel,
+            line: lineId,
+            model: req.modelName ?? "",
+            method: req.method,
+            path: String(req.url ?? "").split("?")[0],
+            status: res.statusCode,
+            ms: elapsed,
+            stream: req.wasStream === true,
+          });
+          // 超过阈值顺手轮转，别让单个文件无限长
+          if (Math.random() < 0.01) rotateUsageLog(process.cwd(), { maxMb: Number(config.usageLogMaxMb ?? 64) });
+        }
+
         if (config.log === "debug") {
           log("debug", `[${requestId}] ${req.method} ${req.url} ${res.statusCode} ${elapsed}ms`);
         }
