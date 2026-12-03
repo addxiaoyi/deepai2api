@@ -39,6 +39,7 @@ from .kinds import (  # noqa: F401
     validate,
 )
 from .ohmy import OhMyCaptchaProvider  # noqa: F401
+from .pigeonw import PigeonwProvider  # noqa: F401
 from .providers import (  # noqa: F401
     BrowserProvider,
     ExternalProvider,
@@ -53,6 +54,7 @@ __all__ = [
     "__version__",
     "AWS_WAF",
     "BLOCKED",
+    "CF_CLEARANCE",
     "BrowserProvider",
     "Entry",
     "ExternalProvider",
@@ -69,6 +71,7 @@ __all__ = [
     "OK",
     "OhMyCaptchaProvider",
     "PERIMETERX",
+    "PigeonwProvider",
     "PROVIDER_FAILED",
     "PROVIDER_UNAVAILABLE",
     "Provider",

@@ -543,6 +543,36 @@ async function probeKeys(config) {
 }
 
 /**
+ * Pigeonw 是付费备用通道：只关心两件事 —— 配额快用完没、通了没。
+ * 没配令牌就直接跳过（大多数人不一定买）。
+ */
+async function checkPigeonw(config) {
+  const threshold = Number(config.pigeonwLowBalance ?? 0);
+
+  let mod;
+  try {
+    mod = await import("../src/pigeonw.mjs");
+  } catch (error) {
+    return { skipped: true, reason: error.message };
+  }
+
+  const state = await mod.status(repoRoot);
+  if (!state.configured) return { configured: false };
+  if (!state.enabled) return { configured: true, enabled: false };
+  if (state.error) {
+    await alert(config, "warn", "Pigeonw 不可用", state.error);
+    return { configured: true, error: state.error };
+  }
+
+  // 余额字段随版本变，只做「能取到数字且低于阈值」的判断
+  const balance = typeof state.balance === "number" ? state.balance : null;
+  if (balance !== null && threshold > 0 && balance < threshold) {
+    await alert(config, "warn", "Pigeonw 余额不足", `剩 ${balance}，阈值 ${threshold}`);
+  }
+  return { configured: true, balance };
+}
+
+/**
  * 打码服务是注册链路的硬依赖：它挂了，所有要验证码的线都注册不了。
  * 已经装好但没跑就自动拉起来；没装就不管（第一次安装是人工决定的事）。
  */
@@ -612,6 +642,7 @@ async function tick() {
   round.appCheck = await renewAppCheck(config);
   round.domains = await checkDomains(config);
   round.ohmy = await ensureOhmyCaptcha(config);
+  round.pigeonw = await checkPigeonw(config);
   round.pools = await replenish(config);
   round.rotate = rotateLogs(config);
   round.exports = cleanupExports(config);

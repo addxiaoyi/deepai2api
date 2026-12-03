@@ -18,12 +18,19 @@ import { createPoeRoutes } from "./routes/poe.mjs";
 import { createProxyRoutes } from "./routes/proxies.mjs";
 import {
   install as ohmyInstall,
+  waitUntilHealthy as ohmyWaitUntilHealthy,
   readConfig as readOhmyConfig,
   start as ohmyStart,
   status as ohmyStatus,
   stop as ohmyStop,
   writeConfig as writeOhmyConfig,
 } from "./ohmycaptcha.mjs";
+import {
+  readPigeonwConfig,
+  solveOnce as pigeonwSolveOnce,
+  status as pigeonwStatus,
+  writePigeonwConfig,
+} from "./pigeonw.mjs";
 import { escapeLabel, makeHistogram, observe, renderHistogram } from "./metrics.mjs";
 
 import { chatToMessage, messagesToChat, streamAsAnthropic } from "./anthropic.mjs";
@@ -2437,10 +2444,10 @@ export function createGateway({ config, lane, store, scheduler, log = () => {} }
     if (path === "/api/admin/captcha/ohmy/start" && req.method === "POST") {
       try {
         const result = ohmyStart(process.cwd(), { log: (message) => log("info", `[ohmy] ${message}`) });
-        // 给它 8 秒起来，然后回报真实状态
-        await new Promise((resolve) => setTimeout(resolve, 8000));
+        // 轮询而不是固定 sleep：模型端点不可达时启动会拖到 100 秒
+        const waited = await ohmyWaitUntilHealthy(process.cwd(), { timeoutMs: 150_000 });
         const probe = await ohmyStatus(process.cwd());
-        return sendJson(res, 200, { ok: probe.running, ...result, status: probe });
+        return sendJson(res, 200, { ok: probe.running, ...result, waitedMs: waited.waitedMs, status: probe });
       } catch (cause) {
         return fail(res, cause);
       }
@@ -2492,6 +2499,68 @@ export function createGateway({ config, lane, store, scheduler, log = () => {} }
           }
         }
         return sendJson(res, 200, { ok: false, stage: "timeout", taskId: createdBody.taskId });
+      } catch (cause) {
+        return fail(res, cause);
+      }
+    }
+
+    /* ------------------------------------------------- Pigeonw 备用打码 */
+    if (path === "/api/admin/captcha/pigeonw" && req.method === "GET") {
+      try {
+        return sendJson(res, 200, { ok: true, ...(await pigeonwStatus(process.cwd())) });
+      } catch (cause) {
+        return fail(res, cause);
+      }
+    }
+
+    if (path === "/api/admin/captcha/pigeonw/key" && req.method === "POST") {
+      let body;
+      try {
+        body = await readJson(req);
+      } catch (cause) {
+        return fail(res, cause);
+      }
+      const key = String(body.key ?? "").trim();
+      // 允许清空（key 传空串 = 停用）
+      if (key && (key.length < 8 || /\s/.test(key))) {
+        return sendJson(res, 400, errorBody("令牌看起来不对（太短或含空格）。", "invalid_request_error", "bad_key"));
+      }
+      const saved = writePigeonwConfig(process.cwd(), { key });
+      return sendJson(res, 200, {
+        ok: true,
+        configured: Boolean(saved.key),
+        keyPreview: saved.key ? `${saved.key.slice(0, 6)}…` : "",
+      });
+    }
+
+    if (path === "/api/admin/captcha/pigeonw/toggle" && req.method === "POST") {
+      let body;
+      try {
+        body = await readJson(req);
+      } catch (cause) {
+        return fail(res, cause);
+      }
+      const saved = writePigeonwConfig(process.cwd(), { enabled: body.enabled !== false });
+      return sendJson(res, 200, { ok: true, enabled: saved.enabled });
+    }
+
+    if (path === "/api/admin/captcha/pigeonw/solve" && req.method === "POST") {
+      let body;
+      try {
+        body = await readJson(req);
+      } catch (cause) {
+        return fail(res, cause);
+      }
+      try {
+        const result = await pigeonwSolveOnce(process.cwd(), {
+          kind: String(body.kind ?? "turnstile"),
+          url: String(body.url ?? ""),
+          sitekey: String(body.sitekey ?? ""),
+          action: String(body.action ?? ""),
+          proxy: String(body.proxy ?? ""),
+          timeout: Number(body.timeout ?? 90),
+        });
+        return sendJson(res, 200, result);
       } catch (cause) {
         return fail(res, cause);
       }

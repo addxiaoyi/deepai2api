@@ -1674,3 +1674,24 @@ async def captcha_ohmy_stop(user=Depends(get_admin_user)):
 @router.post("/captcha/ohmy/solve")
 async def captcha_ohmy_solve(payload: dict, user=Depends(get_admin_user)):
     return await gw("/api/admin/captcha/ohmy/solve", method="POST", json_body=payload, timeout=180)
+
+
+@router.get("/captcha/pigeonw")
+async def captcha_pigeonw(user=Depends(get_admin_user)):
+    """Pigeonw 备用打码：配置状态 + 余额。"""
+    return await gw("/api/admin/captcha/pigeonw", timeout=40)
+
+
+@router.post("/captcha/pigeonw/key")
+async def captcha_pigeonw_key(payload: dict, user=Depends(get_admin_user)):
+    return await gw("/api/admin/captcha/pigeonw/key", method="POST", json_body=payload, timeout=30)
+
+
+@router.post("/captcha/pigeonw/toggle")
+async def captcha_pigeonw_toggle(payload: dict, user=Depends(get_admin_user)):
+    return await gw("/api/admin/captcha/pigeonw/toggle", method="POST", json_body=payload, timeout=30)
+
+
+@router.post("/captcha/pigeonw/solve")
+async def captcha_pigeonw_solve(payload: dict, user=Depends(get_admin_user)):
+    return await gw("/api/admin/captcha/pigeonw/solve", method="POST", json_body=payload, timeout=240)

@@ -21,7 +21,10 @@
 		installOhmy,
 		startOhmy,
 		stopOhmy,
-		solveOhmy
+		solveOhmy,
+		getPigeon,
+		savePigeonKey as savePigeonKeyApi,
+		togglePigeon as togglePigeonApi
 	} from '$lib/apis/deepai';
 
 	// 注册前置面板。
@@ -42,6 +45,9 @@
 	let ohmy: any = null;
 	let ohmyBusy = false;
 	let ohmyTest: any = null;
+	let pigeon: any = null;
+	let pigeonKeyInput = '';
+	let pigeonBusy = false;
 	let transfur: any = null;
 	let domainKeyInput = '';
 	let mxHost = '';
@@ -94,6 +100,11 @@
 				ohmy = await getOhmy(token());
 			} catch {
 				ohmy = null;
+			}
+			try {
+				pigeon = await getPigeon(token());
+			} catch {
+				pigeon = null;
 			}
 			if (m?.provider) form.provider = m.provider;
 			if (m?.detail?.host) form.host = m.detail.host;
@@ -189,6 +200,30 @@
 			toast.error(err?.message ?? '导入失败');
 		}
 		giteeBusy = false;
+	}
+
+	async function savePigeonKey() {
+		pigeonBusy = true;
+		try {
+			await savePigeonKeyApi(token(), pigeonKeyInput.trim());
+			pigeonKeyInput = '';
+			toast.success('Pigeonw 令牌已保存');
+			await load();
+		} catch (err: any) {
+			toast.error(err?.message ?? '保存失败');
+		}
+		pigeonBusy = false;
+	}
+
+	async function togglePigeon() {
+		pigeonBusy = true;
+		try {
+			await togglePigeonApi(token(), pigeon?.enabled === false);
+			await load();
+		} catch (err: any) {
+			toast.error(err?.message ?? '切换失败');
+		}
+		pigeonBusy = false;
 	}
 
 	async function ohmyAction(action: 'install' | 'start' | 'stop') {
@@ -358,6 +393,7 @@
 						<span class="text-blue-600">安装中…</span>
 					{/if}
 				</div>
+
 				<div class="mt-1 text-xs text-gray-500 dark:text-gray-400">
 					本机自建的 YesCaptcha 兼容服务（Playwright + 视觉模型），不花钱、不出网。
 					Turnstile / hCaptcha / reCAPTCHA v2 用它比外部服务干净。
@@ -404,6 +440,47 @@
 					</details>
 				{/if}
 			</div>
+				<div class="mt-2 rounded border border-dashed border-gray-300 p-2 dark:border-gray-700">
+					<div class="flex flex-wrap items-center gap-2">
+						<span class="font-medium">Pigeonw（Cloudflare 备用）</span>
+						{#if pigeon?.configured}
+							<span class="text-emerald-600">已配令牌</span>
+						{:else}
+							<span class="text-amber-600">未配令牌</span>
+						{/if}
+						{#if pigeon?.enabled === false}
+							<span class="text-red-500">已停用</span>
+						{/if}
+						{#if pigeon?.balance !== null && pigeon?.balance !== undefined}
+							<span class="text-gray-500">余额 {JSON.stringify(pigeon.balance)}</span>
+						{/if}
+					</div>
+					<div class="mt-1 text-xs text-gray-500 dark:text-gray-400">
+						整页 Cloudflare 质询（cf_clearance）本地经常过不去，这里当兜底。按成功计费。
+					</div>
+					<div class="mt-2 flex flex-wrap items-center gap-2 text-xs">
+						<input
+							type="password"
+							class="min-w-[16rem] flex-1 rounded border px-2 py-1 font-mono dark:bg-gray-900"
+							bind:value={pigeonKeyInput}
+							placeholder="粘贴 Pigeonw API 令牌（留空表示不改）"
+						/>
+						<button
+							class="rounded bg-blue-600 px-2 py-1 text-white hover:bg-blue-700 disabled:opacity-50"
+							on:click={savePigeonKey}
+							disabled={pigeonBusy}>保存</button
+						>
+						<button
+							class="rounded bg-gray-200 px-2 py-1 hover:bg-gray-300 disabled:opacity-50 dark:bg-gray-800"
+							on:click={togglePigeon}
+							disabled={pigeonBusy || !pigeon?.configured}
+							>{pigeon?.enabled === false ? '启用' : '停用'}</button
+						>
+					</div>
+					{#if pigeon?.error}
+						<div class="mt-1 text-xs text-red-500">{pigeon.error}</div>
+					{/if}
+				</div>
 			</div>
 				</div>
 			</div>

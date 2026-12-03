@@ -22,6 +22,7 @@ from .kinds import (
     validate,
 )
 from .ohmy import OhMyCaptchaProvider
+from .pigeonw import PigeonwProvider
 from .providers import (
     BrowserProvider,
     ExternalProvider,
@@ -44,6 +45,8 @@ def default_providers(*, log=None, browser_headless: bool = True) -> list[Provid
     return [
         BrowserProvider(headless=browser_headless, log=log),
         OhMyCaptchaProvider(),
+        # 备用：本地过不去（整页 cf_clearance / 本地没起）才轮到，按成功计费
+        PigeonwProvider(),
         LocalSolverProvider(),
         ExternalProvider(),
         PxProvider(),
@@ -70,7 +73,10 @@ class Hub:
         rows = []
         for provider in self.providers:
             row = {"name": provider.name, "kinds": list(provider.kinds) if provider.kinds else "all"}
-            if isinstance(provider, ExternalProvider):
+            if isinstance(provider, PigeonwProvider):
+                row["configured"] = bool(provider.key)
+                row["base"] = provider.base
+            elif isinstance(provider, ExternalProvider):
                 row["configured"] = bool(provider.client_key)
                 row["base"] = provider.base
             elif isinstance(provider, LocalSolverProvider):

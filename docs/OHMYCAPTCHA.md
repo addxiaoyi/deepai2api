@@ -71,37 +71,81 @@ OhMyCaptcha 有两套模型后端：
 | 变量 | 用途 | 默认 |
 | --- | --- | --- |
 | `LOCAL_BASE_URL` | 图片任务（高速） | `http://127.0.0.1:30000/v1` |
-| `LOCAL_MODEL` | 本地视觉模型 | `Qwen/Qwen3.5-2B` |
+| `LOCAL_MODEL` | 本地视觉模型 | `Qwen/Qwen2.5-VL-3B-Instruct` |
 | `CLOUD_BASE_URL` | 复杂推理（可选） | 空 |
 | `CLOUD_MODEL` | 云端模型 | 空 |
 
 **只做 Turnstile / hCaptcha / reCAPTCHA v2 不需要任何模型** —— 那三条完全靠 Playwright，
-装完就能用。
+装完就能用。点图题才需要视觉模型。
 
-点图题才需要视觉模型，两种玩法：
+### 实测结论：两种玩法只有一种现在能用
 
-### 玩法 A：真本地（不联网）
+本机实测了两条路，结论很明确：
 
-用 SGLang 或 vLLM 起一个 Qwen-VL：
+| 方案 | 结果 |
+| --- | --- |
+| **借网关**（`localBaseUrl: http://127.0.0.1:8787/v1`） | ❌ **不可用** |
+| **真本地 Ollama** | ✅ 可行（服务器部署时跑） |
+
+为什么借网关不行 —— 拿一张写着 `HELLO 7391` 的图去问，四个模型全部：
+
+```
+qwen-3.8-flash     finish=length content=''
+gpt-6-luna         finish=length content=''
+muse-ember         finish=length content=''
+glm-5.3-flash      finish=length content=''
+```
+
+`finish=length` + 空 content = 要么根本不看图片（把图片部分丢了），
+要么把 token 全花在 reasoning 上。总之靠不住。
+
+### 玩法 A：真本地（Ollama）
+
+**为什么不是 SGLang / vLLM**：这两个都没有官方 Windows 支持。本机是 Windows，
+Ollama 有原生安装包，装完就是一个 OpenAI 兼容端点（`/v1`），最省事。
+
+```bash
+npm run vlm -- status     # 看装没装、模型有没有
+npm run vlm -- install    # 静默安装（需要先下 OllamaSetup.exe）
+npm run vlm -- start      # 后台起（:11434）
+npm run vlm -- pull       # 拉 qwen2.5vl:3b（约 3.2GB）
+npm run vlm -- use        # 把 OhMyCaptcha 指过去
+```
+
+`use` 之后要重启 OhMyCaptcha：
+
+```bash
+npm run ohmy -- stop && npm run ohmy -- start
+```
+
+硬件参考：RTX 5060 Laptop 8GB，`qwen2.5vl:3b` 的 Q4 量化刚好放得下。
+
+### 玩法 B：SGLang / vLLM（Linux 服务器）
+
+服务器上就正常用 SGLang：
 
 ```bash
 python -m sglang.launch_server --model-path Qwen/Qwen2.5-VL-3B-Instruct --port 30000
 ```
 
-然后配置里 `localBaseUrl` 指 `http://127.0.0.1:30000/v1`。
+配置里 `localBaseUrl` 指 `http://127.0.0.1:30000/v1` 即可。
 
-### 玩法 B：借本网关的模型
+### 一个坑：模型端点不可达会拖慢启动
 
-```json
-{
-  "localBaseUrl": "http://127.0.0.1:8787/v1",
-  "localApiKey": "sk-dcg-…",
-  "localModel": "gpt-4o-mini"
-}
-```
+OhMyCaptcha 启动时要初始化两个模型客户端。端点连不上时它会**重试**，
+每次重试要等满 `CAPTCHA_TIMEOUT`：
 
-网关本身是 OpenAI 兼容的，只要有能看图的模型就能用。
-好处是不用另起推理服务；代价是图片会过一次网关（不出本机）。
+| `CAPTCHA_RETRIES` | 启动耗时（模型不可达） |
+| --- | --- |
+| 3（上游默认） | **108 秒** |
+| 1（我们改成这个） | **26 秒** |
+
+所以：
+
+1. 默认 `captchaRetries` 改成 **1**
+2. `start` 改成**轮询健康检查**（`waitUntilHealthy`，最多 180s），不再用固定 sleep
+3. 模型还没装时，`localBaseUrl` 指向一个「立刻拒绝」的端口（30000），
+   而不是「连得上但不响应」的端口 —— 后者每次都要等满超时
 
 ## 五、接进 captchahub
 

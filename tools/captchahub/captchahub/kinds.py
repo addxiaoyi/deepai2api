@@ -17,8 +17,9 @@ FUNCAPTCHA = "funcaptcha"        # Arkose Labs
 AWS_WAF = "aws_waf"              # AWS WAF Challenge（token.awswaf.com）
 PERIMETERX = "px"                # PerimeterX（Outlook 那套）
 IMAGE_GRID = "image_grid"        # 点图题（AMS / Arkose 图片 / hCaptcha 九宫格）
+CF_CLEARANCE = "cf_clearance"    # Cloudflare 整页质询（拿 Cookie，不是 token）
 
-KINDS = (TURNSTILE, HCAPTCHA, RECAPTCHA_V2, FUNCAPTCHA, AWS_WAF, PERIMETERX, IMAGE_GRID)
+KINDS = (TURNSTILE, HCAPTCHA, RECAPTCHA_V2, FUNCAPTCHA, AWS_WAF, PERIMETERX, IMAGE_GRID, CF_CLEARANCE)
 
 
 @dataclass(slots=True)
@@ -111,6 +112,16 @@ SPECS: dict[str, KindSpec] = {
         external_type="",
         browser_capable=True,
         note="交互层自己做；识别需要外部服务或人工",
+    ),
+    CF_CLEARANCE: KindSpec(
+        id=CF_CLEARANCE,
+        label="Cloudflare 整页质询（cf_clearance Cookie）",
+        required=("url",),
+        optional=("proxy", "user_agent"),
+        token_field="cf_clearance",
+        external_type="",
+        browser_capable=True,
+        note="整页 5 秒盾；本地浏览器经常过不去，靠 Pigeonw 这类专门服务换 Cookie",
     ),
 }
 

@@ -19,6 +19,7 @@ from .cache import TokenCache
 from .hub import Hub
 from .kinds import describe, mask_token
 from .ohmy import OhMyCaptchaProvider
+from .pigeonw import PigeonwProvider
 from .providers import BrowserProvider, ExternalProvider, LocalSolverProvider, ManualProvider
 
 
@@ -28,6 +29,8 @@ def _providers(args: argparse.Namespace) -> list[Any]:
         rows.append(BrowserProvider(headless=not args.headful, log=(lambda m: print(f"  {m}", flush=True))))
     if not args.no_ohmy:
         rows.append(OhMyCaptchaProvider(args.ohmy_url or ""))
+    if not args.no_pigeonw:
+        rows.append(PigeonwProvider(args.pigeonw_key or ""))
     if not args.no_local:
         rows.append(LocalSolverProvider(args.solver_url or ""))
     if not args.no_external:
@@ -89,6 +92,13 @@ def build_parser() -> argparse.ArgumentParser:
             dest="ohmy_url",
             default=os.environ.get("OHMYCAPTCHA_URL", "http://127.0.0.1:8901"),
             help="OhMyCaptcha 地址（默认 http://127.0.0.1:8901）",
+        )
+        p.add_argument("--no-pigeonw", action="store_true", help="不用 Pigeonw 备用打码")
+        p.add_argument(
+            "--pigeonw-key",
+            dest="pigeonw_key",
+            default=os.environ.get("PIGEONW_KEY", ""),
+            help="Pigeonw API 令牌（也可写进 data/captchahub.json）",
         )
         p.add_argument("--no-local", action="store_true", help="不用本地 Turnstile solver")
         p.add_argument("--no-external", action="store_true", help="不用外部打码服务")

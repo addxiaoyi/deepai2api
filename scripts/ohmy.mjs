@@ -6,7 +6,7 @@
 //   node scripts/ohmy.mjs stop
 //   node scripts/ohmy.mjs solve --kind turnstile --url https://x --sitekey 0xAAA
 
-import { install, readConfig, start, status, stop } from "../src/ohmycaptcha.mjs";
+import { install, readConfig, start, status, stop, waitUntilHealthy } from "../src/ohmycaptcha.mjs";
 
 const root = process.cwd();
 const args = process.argv.slice(2);
@@ -23,8 +23,10 @@ if (command === "status") {
   console.log(JSON.stringify(install(root, { log }), null, 2));
 } else if (command === "start") {
   console.log(JSON.stringify(start(root, { log }), null, 2));
-  await new Promise((resolve) => setTimeout(resolve, 12_000));
-  console.log(JSON.stringify(await status(root), null, 2));
+  console.log("等它起来（模型端点不可达时可能要 100 秒）…");
+  const waited = await waitUntilHealthy(root, { timeoutMs: 180_000 });
+  console.log(JSON.stringify({ ...(await status(root)), waitedMs: waited.waitedMs }, null, 2));
+  process.exit(waited.ok ? 0 : 1);
 } else if (command === "stop") {
   console.log(JSON.stringify(stop(root), null, 2));
 } else if (command === "config") {

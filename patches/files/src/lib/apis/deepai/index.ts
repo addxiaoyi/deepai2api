@@ -741,3 +741,14 @@ export const getOhmyConfig = async (token: string = '') => request(token, '/capt
 
 export const saveOhmyConfig = async (token: string = '', patch: any) =>
 	request(token, '/captcha/ohmy/config', { method: 'POST', body: JSON.stringify(patch) });
+
+export const getPigeon = async (token: string = '') => request(token, '/captcha/pigeonw');
+
+export const savePigeonKey = async (token: string = '', key: string) =>
+	request(token, '/captcha/pigeonw/key', { method: 'POST', body: JSON.stringify({ key }) });
+
+export const togglePigeon = async (token: string = '', enabled: boolean) =>
+	request(token, '/captcha/pigeonw/toggle', { method: 'POST', body: JSON.stringify({ enabled }) });
+
+export const solvePigeon = async (token: string = '', form: any) =>
+	request(token, '/captcha/pigeonw/solve', { method: 'POST', body: JSON.stringify(form) });

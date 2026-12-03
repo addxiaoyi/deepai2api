@@ -26,7 +26,8 @@ export const DEFAULT_CONFIG = {
   port: 8901,
   host: "127.0.0.1",
   clientKey: "dcg-ohmy-local",
-  captchaRetries: 3,
+  // 1 次就够：模型端点不可达时每次重试要等满 timeout，启动会被拖到 100 秒
+  captchaRetries: 1,
   captchaTimeout: 30,
   browserHeadless: true,
   browserTimeout: 30,
@@ -195,7 +196,7 @@ export async function isRunning(repoRoot) {
  * 刻意 detach + unref：网关重启不该把打码服务带走，
  * 它自己跑着就行（每次冷启动要几秒，重启网关时不想付这个成本）。
  */
-export function start(repoRoot, { log = () => {} } = {}) {
+export function start(repoRoot, { log = () => {}, waitMs = 0 } = {}) {
   const config = readConfig(repoRoot);
   const python = venvPython(repoRoot);
   if (!existsSync(python)) throw new Error("还没装。先跑 install。");
@@ -223,7 +224,25 @@ export function start(repoRoot, { log = () => {} } = {}) {
   }
 
   log(`OhMyCaptcha 已启动 pid=${child.pid}，端口 ${config.port}`);
-  return { ok: true, pid: child.pid, port: config.port, logPath };
+  return { ok: true, pid: child.pid, port: config.port, logPath, waitMs };
+}
+
+/**
+ * 等它起来。
+ *
+ * 不要用固定 sleep：OhMyCaptcha 启动时要初始化 4 个 Playwright 浏览器 +
+ * 两个模型客户端。模型端点连不上时会重试 3×30s —— 启动能从 8 秒拖到 100 秒。
+ * 所以按健康检查轮询，而不是猜一个秒数。
+ */
+export async function waitUntilHealthy(repoRoot, { timeoutMs = 180_000, intervalMs = 2000 } = {}) {
+  const config = readConfig(repoRoot);
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    const probe = await health(config, { timeoutMs: 2000 });
+    if (probe.ok) return { ok: true, waitedMs: timeoutMs - (deadline - Date.now()) };
+    await new Promise((resolve) => setTimeout(resolve, intervalMs));
+  }
+  return { ok: false, waitedMs: timeoutMs };
 }
 
 /** 停：按端口找进程。Windows / POSIX 各一套。 */
