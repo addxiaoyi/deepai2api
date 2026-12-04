@@ -273,6 +273,37 @@ python -m mailhub pool replenish --dry-run     # 只算缺多少，不造号
 **顺序很重要**：autopilot 先 `ingest` 再 `export` —— 否则这一轮导出的 `proxies.txt`
 里还带着刚刚被证明坏掉的代理。
 
+#### 谁在写这份报告
+
+一开始只有 `tools/linekit/net.py` 会写，结果二十多条线里只有 linekit 系有数据。
+现在改成**注入式钩子**，注册机一行都不用改：
+
+```
+网关启动（src/index.mjs）
+  └─ installProxyHook()  把 tools/proxy-hook 塞进 PYTHONPATH
+       └─ 注册机子进程启动时 Python 自动 import sitecustomize
+            └─ 给 httpx.Client.send 打薄壳：配了代理就上报结果
+                 └─ data/proxy-report.jsonl
+```
+
+为什么放 `index.mjs` 而不是 `createGateway()`：`createGateway` 会被测试直接调用，
+在那里改全局 `process.env` 会串到别的测试（实测出现过偶发失败）。
+
+判定口径（钩子侧）：
+
+| 结果 | 算谁的问题 |
+| --- | --- |
+| 403 / 407 | **代理** —— 目标站封 IP，或代理要认证 |
+| 连接失败 / 超时 | **代理** |
+| 401 / 429 | 线路（token 过期 / 限流），不算代理 |
+| 404 / 422 / 5xx | 目标站，不算代理 |
+
+钩子只旁听：不改请求、不改响应、不重试。任何异常都吞掉 ——
+上报失败绝不能把注册流程带崩。
+
+> linekit 原来也逐请求上报，跟钩子会**重复计数**（3 次禁用变成 1.5 次）。
+> 已把它的成功路径上报去掉，只保留传输异常那条（脱离网关单跑时仍有数据）。
+
 ```
 一轮结束：健康 2/2，池异常 0，补池 0，导出清理 0，缓存清理 0，打码 OK，养号 0，捞回 0，代理 3，代理回写 12，data 50.9MB
 ```

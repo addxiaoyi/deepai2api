@@ -15,9 +15,16 @@ import { makeScheduler } from "./scheduler.mjs";
 import { Store } from "./store.mjs";
 import { createGateway } from "./server.mjs";
 import { makeLogger } from "./log.mjs";
+import { installProxyHook } from "./registrar-env.mjs";
 
 // LEVELS / makeLogger 抽到 log.mjs，方便单测日志格式
 const LEVELS = { silent: 0, error: 1, warn: 2, info: 3, debug: 4 };
+
+// 注册机子进程的代理上报：把 tools/proxy-hook 挂进 PYTHONPATH，
+// 子进程启动时自动 import sitecustomize，替我们旁听 httpx 请求结果。
+// 放在入口而不是 createGateway 里 —— createGateway 会被测试直接调用，
+// 那种情况下不该去改全局 process.env。
+const proxyHook = installProxyHook(process.cwd());
 
 let config;
 try {

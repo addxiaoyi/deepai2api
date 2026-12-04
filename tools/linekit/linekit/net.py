@@ -66,8 +66,7 @@ def request(client: httpx.Client, method: str, url: str, **kwargs: Any) -> httpx
             report_proxy(proxy, ok=False, error=f"{exc.__class__.__name__}: {exc}")
         raise Transport(f"{method} {url} failed: {exc.__class__.__name__}: {exc}") from exc
 
-    if proxy:
-        # 5xx 算代理之外的问题，不赖代理；4xx（尤其 403）才更像「这条 IP 被目标站拒了」。
-        ok = response.status_code < 400 or response.status_code in (401, 429)
-        report_proxy(proxy, ok=ok, status=response.status_code)
+    # 成功路径不再自己上报：网关注入的 sitecustomize 钩子会统一旁听 httpx 请求，
+    # 这里再报一次会让同一个请求被计两遍（3 次禁用的阈值就变成 1.5 次）。
+    # 传输异常那条分支保留 —— 钩子也会报，但保留它能让脱离网关单跑时仍有数据。
     return response

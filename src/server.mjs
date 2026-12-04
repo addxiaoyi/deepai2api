@@ -870,6 +870,24 @@ export function createGateway({ config, lane, store, scheduler, log = () => {} }
             : new LineRelay({ line, pool, log: (level, message) => log(level === "warn" ? "warn" : "info", message) }),
       );
   }
+
+  /**
+   * 只有注册、没有反代面的线。
+   *
+   * 为什么不放进 OPENAI_LINES：那张表的语义是「每条线都有 relayPrefix」，
+   * 混进去会破坏一堆「每条线都要有反代」的断言（试过一次，8 个测试当场挂）。
+   * 但它们仍然需要池 —— 否则面板的号池中心看不到它，人就没法管这些号。
+   */
+  const EXTRA_LINES = [builderidLine()];
+  for (const line of EXTRA_LINES) {
+    linePools.set(
+      line.id,
+      LinePool.at(line, config.dataDir, {
+        log: (level, message) => log(level === "warn" ? "warn" : "info", message),
+      }),
+    );
+  }
+
   const lineById = (id) => OPENAI_LINES.find((line) => line.id === id) ?? null;
 
   /**
@@ -2664,6 +2682,25 @@ export function createGateway({ config, lane, store, scheduler, log = () => {} }
             running: false,
             job: null,
           },
+        // 只有注册面、没有反代的线（EXTRA_LINES）：仍然要出现在号池中心，
+          // 否则人看不到池里有多少号，也没法从这里触发补号。
+          ...EXTRA_LINES.map((line) => ({
+            id: line.id,
+            name: line.name,
+            kind: line.kind,
+            schema: line.schema,
+            apiBase: line.apiBase ?? "",
+            relayPrefix: line.relayPrefix,
+            keyPrefix: line.keyPrefix,
+            models: line.models ?? [],
+            adminPath: `/api/admin/${line.id}`,
+            stats: safeStats(linePools.get(line.id)),
+            running: false,
+            job: null,
+            steps: line.steps ?? [],
+            regions: line.regions ?? [],
+            registrarOnly: true,
+          })),
         ]
           .filter(Boolean)
           // 统计字段归一化：aws/apple/proxyscrape 的历史命名不同，前端只认 total/keys/active
