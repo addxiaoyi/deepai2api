@@ -252,18 +252,23 @@ class Runner:
             client = self.session_factory(proxy=proxy, timeout=self.cfg.timeout)
             try:
                 captcha = self.captcha_hook(email, proxy) if self.captcha_hook else {}
-                account = client.run_flow(
-                    email,
-                    persona.password,
-                    name=persona.name,
-                    verify=self.cfg.verify_email,
-                    provider=provider,
-                    box=box,
-                    verify_timeout=self.cfg.mail.verify_timeout,
-                    key_name=self.cfg.key_name,
-                    captcha=captcha,
-                    log=lambda m: self.log("debug", m),
-                )
+                flow_kwargs: dict[str, Any] = {
+                    "name": persona.name,
+                    "verify": self.cfg.verify_email,
+                    "provider": provider,
+                    "box": box,
+                    "verify_timeout": self.cfg.mail.verify_timeout,
+                    "key_name": self.cfg.key_name,
+                    "log": lambda m: self.log("debug", m),
+                }
+                # 只有 code-signup 那套 run_flow 收 captcha 参数；
+                # better-auth 的 Session.run_flow 没这个形参，硬传会 TypeError。
+                # 按签名判断，别让不同线之间互相牵连。
+                import inspect as _inspect  # noqa: PLC0415
+
+                if "captcha" in _inspect.signature(client.run_flow).parameters:
+                    flow_kwargs["captcha"] = captcha
+                account = client.run_flow(email, persona.password, **flow_kwargs)
             finally:
                 client.close()
 
