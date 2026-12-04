@@ -105,7 +105,18 @@ def from_browser(
             except Exception:  # noqa: BLE001
                 continue
 
-        # 2) 点「继续 / 发送验证码」触发验证码与发码请求。
+        # 2) 有些站把发码做成输入框右侧的小图标（agnes: img[alt="send"]），
+        #    比文字按钮更隐蔽，先单独试一遍。
+        for selector in ("img[alt='send']", "#verification_code ~ * img", ".ant-input-suffix img"):
+            try:
+                icon = page.locator(selector).first
+                if icon.count():
+                    icon.click(timeout=3000)
+                    break
+            except Exception:  # noqa: BLE001
+                continue
+
+        # 3) 点「继续 / 发送验证码」触发验证码与发码请求。
         #    注意中文按钮常带空格（"继 续"），必须用正则匹配，纯文本匹配会落空。
         deadline = time.time() + timeout
         clicked = False
