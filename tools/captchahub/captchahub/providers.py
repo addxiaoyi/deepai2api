@@ -28,6 +28,7 @@ from .kinds import (
     PROVIDER_UNAVAILABLE,
     RECAPTCHA_V2,
     TIMEOUT,
+    TENCENT,
     TURNSTILE,
     KindSpec,
 )
@@ -186,14 +187,16 @@ class ExternalProvider(Provider):
         self.client.close()
 
     def supports(self, kind: str) -> bool:
-        return kind in (TURNSTILE, HCAPTCHA, RECAPTCHA_V2, FUNCAPTCHA, PERIMETERX)
+        return kind in (TURNSTILE, HCAPTCHA, RECAPTCHA_V2, FUNCAPTCHA, PERIMETERX, TENCENT)
 
     def _task(self, kind: str, spec: KindSpec, params: dict[str, Any]) -> dict[str, Any]:
         task: dict[str, Any] = {
             "type": spec.external_type,
             "websiteURL": params.get("url", ""),
-            "websiteKey": params.get("sitekey", ""),
         }
+        # 腾讯的 websiteKey 可以留空（服务自己从页面取 appid）；其它种类必须带
+        if params.get("sitekey") or kind != TENCENT:
+            task["websiteKey"] = params.get("sitekey", "")
         for key in ("action", "cdata", "userAgent", "uuid", "vid"):
             if params.get(key):
                 task[key] = params[key]
@@ -230,7 +233,13 @@ class ExternalProvider(Provider):
             data = polled.json() if polled.content else {}
             status = str(data.get("status") or "").lower()
             solution = data.get("solution") or {}
-            token = str(solution.get("token") or solution.get("gRecaptchaResponse") or solution.get("px3") or "")
+            if kind == TENCENT:
+                # 腾讯要两个字段，用 # 拼起来，调用方拆开
+                ticket = str(solution.get("ticket") or solution.get("token") or "")
+                randstr = str(solution.get("randstr") or "")
+                token = f"{ticket}#{randstr}" if ticket else ""
+            else:
+                token = str(solution.get("token") or solution.get("gRecaptchaResponse") or solution.get("px3") or "")
             if token:
                 return ProviderResult(token=token, status=OK, detail=task_id, seconds=time.time() - started)
             if data.get("errorId") or status == "error":

@@ -18,8 +18,9 @@ AWS_WAF = "aws_waf"              # AWS WAF Challenge（token.awswaf.com）
 PERIMETERX = "px"                # PerimeterX（Outlook 那套）
 IMAGE_GRID = "image_grid"        # 点图题（AMS / Arkose 图片 / hCaptcha 九宫格）
 CF_CLEARANCE = "cf_clearance"    # Cloudflare 整页质询（拿 Cookie，不是 token）
+TENCENT = "tencent"              # 腾讯防水墙 tcaptcha（点选，返回 ticket + randstr 两个字段）
 
-KINDS = (TURNSTILE, HCAPTCHA, RECAPTCHA_V2, FUNCAPTCHA, AWS_WAF, PERIMETERX, IMAGE_GRID, CF_CLEARANCE)
+KINDS = (TURNSTILE, HCAPTCHA, RECAPTCHA_V2, FUNCAPTCHA, AWS_WAF, PERIMETERX, IMAGE_GRID, CF_CLEARANCE, TENCENT)
 
 
 @dataclass(slots=True)
@@ -47,6 +48,18 @@ class KindSpec:
 
 
 SPECS: dict[str, KindSpec] = {
+    TENCENT: KindSpec(
+        id=TENCENT,
+        label="腾讯防水墙（tcaptcha 点选）",
+        # 腾讯的 sitekey 是页面里 tcaptcha.load 的 appid，很多服务自动从页面拿，
+        # 所以只有 url 是必填。
+        required=("url",),
+        optional=("sitekey", "proxy", "user_agent", "app_id"),
+        token_field="ticket",
+        external_type="TencentTaskProxyless",
+        browser_capable=False,
+        note="返回两个字段：ticket + randstr。yescaptcha / capsolver / 云码 都支持",
+    ),
     TURNSTILE: KindSpec(
         id=TURNSTILE,
         label="Cloudflare Turnstile",

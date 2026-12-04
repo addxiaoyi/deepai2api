@@ -163,6 +163,9 @@ def from_browser(
 
 # 站点声明的验证码字段 → captchahub 的种类
 HUB_FIELDS = {
+    # 腾讯防水墙：ticket + randstr 两个字段，打码服务一次给全
+    "ticket": "tencent",
+    "randstr": "tencent",
     "cf-turnstile-response": "turnstile",
     "h-captcha-response": "hcaptcha",
     "g-recaptcha-response": "recaptcha_v2",
@@ -213,6 +216,24 @@ def from_hub(
     hub = _hub()
     if hub is None:
         return {}
+
+    # 腾讯：一次 solve 拿回 ticket + randstr，直接返回两个字段
+    if kind == "tencent":
+        try:
+            payload = hub.solve(
+                "tencent",
+                {"url": site.login_url or site.base_url},
+                timeout=timeout,
+            )
+        except Exception as exc:  # noqa: BLE001
+            raise LineError(f"打码服务调用失败：{exc}") from exc
+        token = str(payload.get("token") or "")
+        if not payload.get("ok") or "#" not in token:
+            raise LineError(f"打码服务没返回 ticket/randstr：{str(payload.get('detail') or payload)[:160]}")
+        ticket, randstr = token.split("#", 1)
+        if not ticket or not randstr:
+            raise LineError("打码服务返回的 ticket/randstr 为空")
+        return {"ticket": ticket, "randstr": randstr}
 
     sitekey = ""
     for key, value in (site.captcha_params or {}).items():

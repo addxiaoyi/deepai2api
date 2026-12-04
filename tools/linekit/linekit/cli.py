@@ -253,7 +253,7 @@ def build_parser(site: Site) -> argparse.ArgumentParser:
         p.add_argument("--no-verify", action="store_true")
         p.add_argument("--no-checkin", action="store_true")
         # 验证码门槛（Agnes = 腾讯云验证码 ticket+randstr）
-        p.add_argument("--captcha", choices=["auto", "manual", "browser", "none"], default="auto")
+        p.add_argument("--captcha", choices=["auto", "manual", "browser", "hub", "none"], default="auto")
         p.add_argument("--ticket", default="")
         p.add_argument("--randstr", default="")
         p.add_argument("--headful", action="store_true")
