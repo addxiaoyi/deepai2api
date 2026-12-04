@@ -361,8 +361,22 @@ def collect_images(page, popup) -> tuple[bytes, bytes]:
     #   提示条 —— 窄而扁（约 83x25）
     #   背景图 —— 大图（约 330x236），挂在 CSS background 上
     # 所以按「有签名 URL」+「尺寸」来挑，而不是简单按面积排序。
-    def _signed(row) -> bool:
-        return "getcapbysig" in str(row.get("src", "")) or str(row.get("src", "")).startswith("data:image/png;base64,iVBOR")
+    # 提示图有精确位置：弹窗头部左侧的 img。
+    # 不按面积猜 —— 腾讯 DOM 里有多张图（含上一题的残留），猜错就会拿旧题去匹配新背景，
+    # 表现为「点得很自信但全错」（实测踩过）。
+    prompt_row = None
+    try:
+        prompt_row = page.evaluate(
+            """() => {
+                const el = document.querySelector('.tencent-captcha-dy__full-header-left img')
+                        || document.querySelector('.tencent-captcha-dy__full-header-wrap img');
+                if (!el || !el.src) return null;
+                const r = el.getBoundingClientRect();
+                return {src: el.src, w: r.width, h: r.height, area: r.width * r.height, kind: 'prompt'};
+            }"""
+        )
+    except Exception:  # noqa: BLE001
+        prompt_row = None
 
     bgs = [r for r in rows if r.get("kind") == "bg"]
     if bgs:
@@ -370,10 +384,13 @@ def collect_images(page, popup) -> tuple[bytes, bytes]:
     else:
         background = _decode_data_uri(max(rows, key=lambda r: r["area"])["src"])
 
-    candidates = [r for r in rows if r.get("kind") != "bg" and r["w"] < 130 and r["h"] < 60]
-    if not candidates:
-        candidates = [r for r in rows if r.get("kind") != "bg"]
-    prompt = _decode_data_uri(max(candidates, key=lambda r: r["area"])["src"])
+    if prompt_row and prompt_row.get("src"):
+        prompt = _decode_data_uri(prompt_row["src"])
+    else:
+        candidates = [r for r in rows if r.get("kind") != "bg" and r["w"] < 130 and r["h"] < 60]
+        if not candidates:
+            candidates = [r for r in rows if r.get("kind") != "bg"]
+        prompt = _decode_data_uri(max(candidates, key=lambda r: r["area"])["src"])
     return prompt, background
 
 
