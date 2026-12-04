@@ -345,6 +345,37 @@ def solve_images(prompt_png: bytes, background_png: bytes, *, parts: int = 3, th
     return results
 
 
+def collect_images_via_screenshot(page, popup):
+    """整张弹窗截图，按固定版式切出「提示条」和「背景图」。
+
+    为什么不查 DOM：腾讯这个弹窗在不同状态下 DOM 结构完全不同 ——
+    题面出现时 header 里只剩返回箭头和「安全验证」文字，提示图标根本不在那儿。
+    选择器换了三版都踩空，只有像素版式是稳定的：
+        header  ~ y 8..42，提示图标在 x 90..250
+        图片区  ~ y 50..330，x 8..352
+    """
+    import cv2  # noqa: PLC0415
+    import numpy as np  # noqa: PLC0415
+
+    shot = popup.screenshot()
+    buf = np.frombuffer(shot, dtype=np.uint8)
+    img = cv2.imdecode(buf, cv2.IMREAD_COLOR)
+    if img is None:
+        raise ValueError("弹窗截图解码失败")
+    h, w = img.shape[:2]
+
+    def frac(x0, y0, x1, y1):
+        return img[int(h * y0) : int(h * y1), int(w * x0) : int(w * x1)]
+
+    prompt = frac(0.22, 0.015, 0.72, 0.095)
+    background = frac(0.03, 0.12, 0.97, 0.81)
+    if prompt.size == 0 or background.size == 0:
+        raise ValueError("切图区域为空")
+    ok1, pbuf = cv2.imencode(".png", prompt)
+    ok2, bbuf = cv2.imencode(".png", background)
+    return pbuf.tobytes(), bbuf.tobytes()
+
+
 def collect_images(page, popup) -> tuple[bytes, bytes]:
     """从弹窗 DOM 里取「提示条」和「背景图」两张 base64 图。
 
@@ -468,7 +499,10 @@ def save_sample(prompt_png: bytes, background_png: bytes, *, out_dir: str = "", 
 
 def solve_popup(page, popup, *, parts: int = 3, threshold: float = DEFAULT_THRESHOLD):
     """在弹窗上求解并点击。返回点击过的坐标（相对背景图）。"""
-    prompt_png, background_png = collect_images(page, popup)
+    try:
+        prompt_png, background_png = collect_images_via_screenshot(page, popup)
+    except Exception:  # noqa: BLE001
+        prompt_png, background_png = collect_images(page, popup)
     try:
         save_sample(prompt_png, background_png, label="")
     except Exception:  # noqa: BLE001 - 存样本失败不该影响解题
