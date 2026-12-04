@@ -226,7 +226,8 @@ def from_hub(
                     "url": site.login_url or site.base_url,
                     "app_id": getattr(site, "captcha_app_id", "") or "",
                 },
-                timeout=timeout,
+                # 腾讯产品自身超时 144s，hub 给 120 会把它掐断（实测 121s 失败）
+                timeout=max(timeout, 240.0),
             )
         except Exception as exc:  # noqa: BLE001
             raise LineError(f"打码服务调用失败：{exc}") from exc
