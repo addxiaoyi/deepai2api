@@ -281,7 +281,10 @@
 
 </script>
 
-<div class="mt-4 grid min-h-0 gap-4 md:grid-cols-[220px_1fr]">
+<!-- shrink-0：父级是 flex 列 + overflow-y-auto，grid 会被压成高度 0，
+     结果下面的「各线专属卡片」区块直接盖上来（实测 getBoundingClientRect().height === 0）。
+     去掉 min-h-0 并禁止收缩，让它按内容撑开。 -->
+<div class="mt-4 grid shrink-0 gap-4 md:grid-cols-[220px_1fr]">
 	<!-- 左栏：每条线一个入口（等于"号池侧边栏"） -->
 	<div class="rounded-lg border border-gray-200 p-2 dark:border-gray-800">
 		<div class="mb-2 flex items-center justify-between px-1">

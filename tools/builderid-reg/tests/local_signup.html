@@ -1,0 +1,25 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>Mock Signup</title>
+  </head>
+  <body>
+    <!--
+      本地假注册页：只为验证「驱动真的能开浏览器、填字段、点按钮、读文本」。
+      不连任何外部站点 —— 真实 AWS 页面的验证是另一件事，不该在测试里做。
+
+      表单 onsubmit 返回 false：注册流程会连点几次提交，
+      真跳转会让后面的字段全部丢失。
+    -->
+    <form onsubmit="return false">
+      <label>Email <input name="email" /></label>
+      <label>Code <input name="code" /></label>
+      <label>Password <input name="password" /></label>
+      <label>Confirm <input name="confirmPassword" /></label>
+      <label>Name <input name="name" /></label>
+      <button type="submit">Continue</button>
+    </form>
+    <div data-testid="signup-complete">done</div>
+  </body>
+</html>

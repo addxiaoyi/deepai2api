@@ -130,10 +130,30 @@ class PlaywrightDriver(BaseDriver):
 
         self._pw = sync_playwright().start()
         try:
-            self._launcher = getattr(self._pw, self.browser).launch(
-                headless=self.headless,
-                args=["--disable-blink-features=AutomationControlled"],
-            )
+            # headless 有两种实现：新的 "chromium" 通道（用完整 Chromium）
+            # 和老的 headless shell。很多机器只装了前者，只装后者时反过来。
+            # 先试 chromium 通道，失败再退回默认 —— 否则一处缺失就整条线不可用。
+            launched = None
+            errors = []
+            candidates = [{"channel": "chromium"}] if self.headless else [{}]
+            candidates.append({})
+            for extra in candidates:
+                try:
+                    launched = getattr(self._pw, self.browser).launch(
+                        headless=self.headless,
+                        args=["--disable-blink-features=AutomationControlled"],
+                        **extra,
+                    )
+                    break
+                except Exception as exc:  # noqa: BLE001
+                    errors.append(f"{extra or 'default'}: {exc}")
+            if launched is None:
+                raise DriverError(
+                    "启动浏览器失败：" + "；".join(errors)[:400],
+                    action="open",
+                    code="LAUNCH_FAILED",
+                )
+            self._launcher = launched
             self._context = self._launcher.new_context(
                 user_agent=self.user_agent,
                 **context_kwargs,
