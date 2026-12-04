@@ -89,12 +89,25 @@ export function ingestProxyReport(repoRoot, pool, { path = "", log = () => {} } 
     // 报告里写的是 URL，池的 recordResult 要的是 id。
     // 建一张 URL / host:port → id 的索引，避免每条都线性扫一遍池。
     const index = new Map();
-    // 兼容两种池：ProxyPool（list() + recordResult）/ ProxyScrapePool（records() + recordProxy）。
-    const rows = typeof pool.list === "function" ? pool.list({ limit: 10_000 }) : (pool.records?.() ?? []);
+    // 兼容两种池：
+    //   ProxyPool       —— list()  返回代理行，有 id
+    //   ProxyscrapePool —— usable() 返回代理行，**没有 id**，只能拿 endpoint 当键
+    // 注意别用 records()：那个返回的是「账号」，不是代理行（踩过，
+    // 结果索引里全是 undefined，每一行报告都被判成 ignored）。
+    const rows =
+      typeof pool.list === "function"
+        ? pool.list({ limit: 10_000 })
+        : typeof pool.usable === "function"
+          ? pool.usable()
+          : [];
     for (const proxy of rows) {
-      const url = `${proxy.protocol || proxy.scheme || "http"}://${proxy.username ? `${encodeURIComponent(proxy.username)}:${encodeURIComponent(proxy.password ?? "")}@` : ""}${proxy.host}:${proxy.port}`;
-      index.set(url.toLowerCase(), proxy.id);
-      index.set(`${proxy.host}:${proxy.port}`.toLowerCase(), proxy.id);
+      const key = proxy.id ?? proxy.endpoint;
+      if (!key) continue;
+      const scheme = proxy.protocol || proxy.scheme || "http";
+      const auth = proxy.username ? `${encodeURIComponent(proxy.username)}:${encodeURIComponent(proxy.password ?? "")}@` : "";
+      const url = proxy.endpoint || `${scheme}://${auth}${proxy.host}:${proxy.port}`;
+      index.set(url.toLowerCase(), key);
+      if (proxy.host && proxy.port) index.set(`${proxy.host}:${proxy.port}`.toLowerCase(), key);
     }
 
     for (const line of text.split(/\r?\n/)) {

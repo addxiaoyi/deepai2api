@@ -320,3 +320,19 @@ transport 里了。钩子一开始只读 `client.proxy`，结果真跑注册机�
 | **AI Agent** | 见 §四，刻意不接 |
 | **Studio UI** | RegisterHub 的 Web 工作台没有搬；本项目的面板是 Open WebUI fork |
 | **补货阈值告警** | 现在只在 autopilot 里调，池见底时没有单独的告警 |
+
+
+### 12.4 代理从哪来
+
+池子默认是空的。灌一批：
+
+```bash
+# 抓公开列表 → TCP 预筛 → HTTP 验证 → 落库
+node scripts/proxy-bootstrap.mjs --file http.txt --limit 800 --apply
+```
+
+实测一次：`800 条 → TCP 活 196 → HTTP 活 64 → 入池 64`（约 8% 存活率，公开列表的正常水平）。
+
+> **两个池的历史包袱**：`data/proxy-pool.json`（通用池，注册机导出口令用）
+> 和 `data/proxyscrape-pool.json`（账号制池，公开列表落这里）。
+> `exportProxyList` 现在**同时读两个**，否则刚灌进来的代理一条都导不出去。

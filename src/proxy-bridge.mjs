@@ -12,6 +12,7 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 
 import { ProxyPool } from "./proxy-pool.mjs";
+import { ProxyscrapePool } from "./proxyscrape-pool.mjs";
 
 export function proxyPoolPath(repoRoot) {
   return join(repoRoot, "data", "proxy-pool.json");
@@ -62,10 +63,24 @@ export function pickForRegistrar(repoRoot, { count = 1, exclude = [], log = () =
  */
 export function exportProxyList(repoRoot, { count = 0, path = "", log = () => {} } = {}) {
   const target = path || proxyListPath(repoRoot);
+  // 项目里有两个池，历史原因：
+  //   data/proxy-pool.json       —— 通用池，测活后 status=healthy
+  //   data/proxyscrape-pool.json —— 账号制池，公开列表抓来的代理落在这里
+  // 只读前者会让「刚灌进来的几十条」一条都导不出去（踩过）。
   const pool = openPool(repoRoot, { log });
   const rows = pool.list({ healthyOnly: true, limit: 5000 });
-  const picked = count > 0 ? rows.slice(0, count) : rows;
-  const text = picked.map(toProxyUrl).filter(Boolean).join("\n");
+
+  let extra = [];
+  try {
+    const scrape = ProxyscrapePool.at(join(repoRoot, "data"), { log: () => {} });
+    extra = scrape.usable().map((row) => row.endpoint).filter(Boolean);
+  } catch {
+    extra = [];
+  }
+
+  const urls = [...new Set([...rows.map(toProxyUrl).filter(Boolean), ...extra])];
+  const picked = count > 0 ? urls.slice(0, count) : urls;
+  const text = picked.join("\n");
 
   mkdirSync(dirname(target), { recursive: true });
   writeFileSync(target, text ? `${text}\n` : "", { mode: 0o600 });

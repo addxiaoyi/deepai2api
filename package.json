@@ -147,7 +147,8 @@
     "test:builderid": "python -m pytest tools/builderid-reg/tests -q",
     "builderid": "python tools/builderid-reg/cli.py",
     "test:proxy-hook": "python -m pytest tools/proxy-hook/tests -q",
-    "test:registrar-env": "node --test tests/registrar-env.test.mjs"
+    "test:registrar-env": "node --test tests/registrar-env.test.mjs",
+    "proxy:bootstrap": "node scripts/proxy-bootstrap.mjs"
   },
   "engines": {
     "node": ">=20"
