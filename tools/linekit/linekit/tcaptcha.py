@@ -1,0 +1,171 @@
+"""腾讯点选验证码的本地求解器（零外部依赖，只用 OpenCV）。
+
+题面长这样：
+    顶部一行「请依次点击：」后面跟着 3 个小图标，
+    下面一张背景图里散布着若干同样的图标，
+    要求按提示顺序把对应图标点出来。
+
+为什么能用模板匹配而不是打码平台：
+    提示图标和背景里的图标是**同一套线稿**，只是大小不同。
+    所以把提示条切成 3 份，逐份到背景图上做多尺度模板匹配，
+    取最高分的位置按顺序点即可 —— 全程本地，零成本。
+
+局限（写清楚，免得误以为万能）：
+    · 只适用于「图标点选」型；文字点选、滑块、旋转图片都不行
+    · 背景纹理和图标颜色接近时匹配分数会掉，阈值要能调
+    · 同一图标在背景里出现多次时，取分数最高的那个（可能选错）
+"""
+
+from __future__ import annotations
+
+import base64
+from typing import Any
+
+DEFAULT_THRESHOLD = 0.32
+SCALES = (0.6, 0.75, 0.9, 1.0, 1.15, 1.3, 1.5, 1.75, 2.0)
+
+
+def _decode_data_uri(src: str) -> bytes:
+    text = str(src or "")
+    if "," in text and text.startswith("data:"):
+        text = text.split(",", 1)[1]
+    return base64.b64decode(text)
+
+
+def _to_gray(blob: bytes):
+    import cv2  # noqa: PLC0415
+    import numpy as np  # noqa: PLC0415
+
+    buf = np.frombuffer(blob, dtype=np.uint8)
+    img = cv2.imdecode(buf, cv2.IMREAD_COLOR)
+    if img is None:
+        raise ValueError("图片解码失败")
+    return cv2.cvtColor(img, cv2.COLOR_BGR2GRAY)
+
+
+def split_prompt(prompt_gray, parts: int = 3):
+    """提示条是 3 个图标并排，等分切开。"""
+    h, w = prompt_gray.shape[:2]
+    step = w // parts
+    return [prompt_gray[:, i * step : (i + 1) * step] for i in range(parts)]
+
+
+def match_one(background_gray, template_gray, scales=SCALES):
+    """多尺度模板匹配，返回 (score, x, y, w, h)。"""
+    import cv2  # noqa: PLC0415
+
+    best = (-1.0, 0, 0, 0, 0)
+    bh, bw = background_gray.shape[:2]
+    for scale in scales:
+        th = int(template_gray.shape[0] * scale)
+        tw = int(template_gray.shape[1] * scale)
+        if th < 8 or tw < 8 or th >= bh or tw >= bw:
+            continue
+        tpl = cv2.resize(template_gray, (tw, th), interpolation=cv2.INTER_AREA)
+        res = cv2.matchTemplate(background_gray, tpl, cv2.TM_CCOEFF_NORMED)
+        _, max_val, _, max_loc = cv2.minMaxLoc(res)
+        if max_val > best[0]:
+            best = (float(max_val), int(max_loc[0]), int(max_loc[1]), tw, th)
+    return best
+
+
+def solve_images(prompt_png: bytes, background_png: bytes, *, parts: int = 3, threshold: float = DEFAULT_THRESHOLD):
+    """纯计算部分：返回 [(x, y, score), ...]，坐标是背景图的像素坐标（中心点）。"""
+    prompt = _to_gray(prompt_png)
+    background = _to_gray(background_png)
+
+    results = []
+    for piece in split_prompt(prompt, parts):
+        score, x, y, w, h = match_one(background, piece)
+        if score < threshold:
+            results.append((-1, -1, score))
+            continue
+        results.append((x + w // 2, y + h // 2, score))
+    return results
+
+
+def collect_images(page, popup) -> tuple[bytes, bytes]:
+    """从弹窗 DOM 里取「提示条」和「背景图」两张 base64 图。
+
+    判定依据是渲染面积：提示条很扁很小，背景图是弹窗里最大的一块。
+    """
+    rows = popup.evaluate(
+        """(pop) => {
+            const out = [];
+            for (const el of pop.querySelectorAll('img')) {
+                const r = el.getBoundingClientRect();
+                if (r.width < 8 || r.height < 8) continue;
+                if (!el.src || !el.src.startsWith('data:')) continue;
+                out.push({src: el.src, w: r.width, h: r.height, area: r.width * r.height});
+            }
+            for (const el of pop.querySelectorAll('*')) {
+                const bg = getComputedStyle(el).backgroundImage || '';
+                if (!bg.startsWith('url("data:')) continue;
+                const m = bg.match(/url\\("(data:[^"]+)"\\)/);
+                if (!m) continue;
+                const r = el.getBoundingClientRect();
+                if (r.width < 8 || r.height < 8) continue;
+                out.push({src: m[1], w: r.width, h: r.height, area: r.width * r.height});
+            }
+            return out;
+        }"""
+    )
+    if len(rows) < 2:
+        raise ValueError(f"弹窗里只找到 {len(rows)} 张图，结构可能变了")
+    rows.sort(key=lambda row: row["area"])
+    prompt = _decode_data_uri(rows[0]["src"])
+    background = _decode_data_uri(rows[-1]["src"])
+    return prompt, background
+
+
+def solve_popup(page, popup, *, parts: int = 3, threshold: float = DEFAULT_THRESHOLD):
+    """在弹窗上求解并点击。返回点击过的坐标（相对背景图）。"""
+    prompt_png, background_png = collect_images(page, popup)
+    hits = solve_images(prompt_png, background_png, parts=parts, threshold=threshold)
+
+    box = popup.bounding_box()
+    if box is None:
+        raise ValueError("弹窗没有 bounding box")
+
+    # 背景图在弹窗里的偏移：用「最大那张图」的 rect 相对弹窗的位置换算
+    rect = page.evaluate(
+        """(pop) => {
+            let best = null;
+            for (const el of pop.querySelectorAll('img')) {
+                const r = el.getBoundingClientRect();
+                if (!best || r.width * r.height > best.w * best.h) best = {x: r.x, y: r.y, w: r.width, h: r.height};
+            }
+            return best;
+        }""",
+        popup,
+    )
+    if not rect:
+        raise ValueError("找不到背景图位置")
+
+    clicked = []
+    for x, y, score in hits:
+        if x < 0:
+            continue
+        # 背景图按渲染尺寸缩放
+        scale_x = rect["w"] / max(1, _width(background_png))
+        scale_y = rect["h"] / max(1, _height(background_png))
+        page_x = rect["x"] + x * scale_x
+        page_y = rect["y"] + y * scale_y
+        page.mouse.click(page_x, page_y)
+        page.wait_for_timeout(600)
+        clicked.append((round(page_x), round(page_y), round(score, 3)))
+    return clicked
+
+
+def _width(png: bytes) -> int:
+    import cv2  # noqa: PLC0415
+    import numpy as np  # noqa: PLC0415
+
+    return cv2.imdecode(np.frombuffer(png, dtype=np.uint8), cv2.IMREAD_COLOR).shape[1]
+
+
+def _height(png: bytes) -> int:
+    import cv2  # noqa: PLC0415
+    import numpy as np  # noqa: PLC0415
+
+    return cv2.imdecode(np.frombuffer(png, dtype=np.uint8), cv2.IMREAD_COLOR).shape[0]
