@@ -205,6 +205,25 @@ autopilot 每轮自动刷一次 `data/proxies.txt`，保证注册机拿到的是
 
 池子会见底。手工 `pool import` 的结果就是「跑到一半 POOL_EMPTY」，整批任务白跑。
 
+**autopilot 每轮自动补货**（在「补池」之前 —— 补池要去注册新号，注册第一步就是领邮箱）：
+
+```
+邮箱池 20/30，开始补货（batch=20） → 邮箱 +10
+```
+
+网关侧接口（autopilot 和面板都走它）：
+
+```bash
+GET  /api/admin/mailhub/pool                     # 池状态（5 秒缓存，?fresh=1 绕过）
+POST /api/admin/mailhub/pool/replenish {"target":30,"batch":20,"dryRun":true}
+```
+
+> **踩过的坑**：`fetch` 传对象 body 会被静默忽略，`{dryRun:true}` 根本没到服务端，
+> 结果 `--dry-run` 真的造了 20 个号。现在 `api()` 统一序列化；
+> autopilot 的 dry-run 分支干脆不发补货请求。
+>
+> 还有一处：补货响应里的 `stats` 必须是**补货后**重读的，拿旧快照会永远看到 0。
+
 ```bash
 python -m mailhub pool replenish --target 50 --batch 20
 python -m mailhub pool replenish --dry-run     # 只算缺多少，不造号

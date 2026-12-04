@@ -29,6 +29,7 @@ import { appendUsage, billUsage, exportRows, rotateUsageLog, summarizeUsage, tai
 import { costOf, readPricing, summarizePricing, writePricing } from "./pricing.mjs";
 import { createSseUsageParser } from "./sse-usage.mjs";
 import { UsageLedger } from "./usage-ledger.mjs";
+import { createMailPool } from "./mail-pool.mjs";
 import { explainRanking, rankRoutes } from "./route-score.mjs";
 import { readWarmupConfig, policyForLine, summarizeWarmup, writeWarmupConfig } from "./warmup.mjs";
 import { croliLine } from "./line-croli.mjs";
@@ -324,6 +325,12 @@ export function createGateway({ config, lane, store, scheduler, log = () => {} }
     path: join(config.dataDir ?? join(process.cwd(), "data"), "usage-hourly.json"),
     log: (level, message) => log(level, message),
   }).load();
+
+  // 邮箱池桥：读池/补货都走 `python -m mailhub`，不把 Python 塞进网关进程。
+  const mailPool = createMailPool({
+    repoRoot: process.cwd(),
+    log: (level, message) => log(level, message),
+  });
 
   // ---------------------------------------------------------------- 养号 / 保号
   /**
@@ -3830,6 +3837,27 @@ export function createGateway({ config, lane, store, scheduler, log = () => {} }
         "Cache-Control": "no-store",
       });
       return res.end(body);
+    }
+
+    // ------------------------------------------------------------ 邮箱池
+    if (path === "/api/admin/mailhub/pool" && req.method === "GET") {
+      const query = new URL(req.url, "http://127.0.0.1").searchParams;
+      const stats = mailPool.stats({ fresh: query.get("fresh") === "1" });
+      return sendJson(res, stats.ok === false ? 503 : 200, { ...stats, line: "mailhub" });
+    }
+
+    if (path === "/api/admin/mailhub/pool/replenish" && req.method === "POST") {
+      let body = {};
+      try {
+        body = await readJson(req);
+      } catch {
+        body = {};
+      }
+      const target = Math.min(5000, Math.max(1, Number(body.target ?? 30) || 30));
+      const batch = Math.min(500, Math.max(1, Number(body.batch ?? 20) || 20));
+      const result = mailPool.replenish({ target, batch, dryRun: body.dryRun === true });
+      log("info", `邮箱池补货：需要 ${result.needed ?? 0}，新增 ${result.added ?? 0}`);
+      return sendJson(res, result.ok === false ? 502 : 200, result);
     }
 
     // ------------------------------------------------ 号池健康总览（面板用）

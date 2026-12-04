@@ -105,9 +105,17 @@ function log(message) {
 }
 
 async function api(path, options = {}) {
+  // fetch 只认字符串/Buffer/URLSearchParams 作为 body；传对象会被**静默忽略**，
+  // 于是 { dryRun: true } 这类开关根本没到服务端 —— 曾经因此在 --dry-run 里
+  // 真的造了 20 个邮箱号。这里统一序列化并补 Content-Type。
+  const init = { ...options };
+  if (init.body && typeof init.body === "object" && !(init.body instanceof ArrayBuffer) && !ArrayBuffer.isView(init.body)) {
+    init.body = JSON.stringify(init.body);
+    init.headers = { "Content-Type": "application/json", ...(init.headers ?? {}) };
+  }
   const res = await fetch(`${gateway}${path}`, {
-    ...options,
-    headers: { Authorization: `Bearer ${token}`, ...(options.headers ?? {}) },
+    ...init,
+    headers: { Authorization: `Bearer ${token}`, ...(init.headers ?? {}) },
     signal: AbortSignal.timeout(30_000),
   });
   let body = null;
@@ -165,6 +173,55 @@ async function checkHealth(config) {
     }
   }
   return results;
+}
+
+/**
+ * 邮箱池：低于阈值就补货，补不满就告警。
+ *
+ * 顺序上必须在「补池」之前：补池要去注册新号，而注册第一步就是领邮箱。
+ * 池里没号时补池必然失败，白跑一轮。
+ */
+async function replenishMailPool(config, { dryRun = false } = {}) {
+  const rule = config.mailPool ?? {};
+  const target = Number(rule.target ?? 30);
+  if (rule.enabled === false) return { skipped: true };
+
+  // dry-run 不该有外部副作用：连补货请求都不发，只报缺口
+  if (dryRun) {
+    const peek = await api("/api/admin/mailhub/pool");
+    const usable = Number(peek.body?.available ?? 0) + Number(peek.body?.leased ?? 0);
+    const needed = Math.max(0, target - usable);
+    log(`[dry] 邮箱池 ${usable}/${target}，本应补 ${needed} 个`);
+    return { ok: true, dryRun: true, usable, added: 0, needed };
+  }
+
+  const check = await api("/api/admin/mailhub/pool");
+  if (check.status !== 200) {
+    log(`邮箱池不可用（HTTP ${check.status}）：${check.body?.error ?? ""}`, "warn");
+    return { ok: false, status: check.status };
+  }
+
+  const usable = Number(check.body?.available ?? 0) + Number(check.body?.leased ?? 0);
+  if (usable >= target) return { ok: true, usable, added: 0 };
+
+  log(`邮箱池 ${usable}/${target}，开始补货（batch=${Number(rule.batch ?? 20)}）`);
+  const result = await api("/api/admin/mailhub/pool/replenish", {
+    method: "POST",
+    body: { target, batch: Number(rule.batch ?? 20), dryRun },
+  });
+
+  const added = Number(result.body?.added ?? 0);
+  if (result.status !== 200 || result.body?.ok === false) {
+    await alert(config, "warn", "邮箱池补货失败", `${result.body?.code ?? result.status}：${result.body?.error ?? ""}`);
+    return { ok: false, added: 0, status: result.status };
+  }
+
+  const after = Number(result.body?.stats?.available ?? 0) + Number(result.body?.stats?.leased ?? 0);
+  if (after === 0 && target > 0) {
+    // 补完还是空的：多数是没配 DUCKMAIL_API_KEY，光靠重试解决不了
+    await alert(config, "warn", "邮箱池仍然是空", `目标 ${target}，补货新增 ${added} 个。检查 DUCKMAIL_API_KEY 与 provider 配置。`);
+  }
+  return { ok: true, added, usable: after };
 }
 
 async function replenish(config) {
@@ -777,6 +834,8 @@ async function tick() {
   round.recovery = await recoverAccounts(config);
   round.proxyReport = await ingestProxyReports(config);
   round.proxies = await syncProxyList(config);
+  // dryRun 是模块级 const（第 37 行），不在 config 上
+  round.mailPool = await replenishMailPool(config, { dryRun });
   round.pools = await replenish(config);
   round.rotate = rotateLogs(config);
   round.exports = cleanupExports(config);
@@ -805,6 +864,7 @@ async function tick() {
       `，捞回 ${round.recovery?.recovered ?? 0}` +
       `，代理 ${round.proxies?.count ?? 0}` +
       `，代理回写 ${round.proxyReport?.processed ?? 0}` +
+      `，邮箱 +${round.mailPool?.added ?? 0}` +
       `，data ${round.dataMb}MB`,
   );
   return round;
