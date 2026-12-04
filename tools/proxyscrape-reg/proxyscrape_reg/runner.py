@@ -77,7 +77,15 @@ class Runner:
         except Exception:  # noqa: BLE001
             pass
 
-    def log(self, message: str, *, level: str = "info") -> None:
+    def log(self, message: str, *args: str, level: str = "info") -> None:
+        """兼容两种写法：log("text") / log("warn", "text") / log("text", level="warn")。
+
+        历史上签名从 (level, message) 改成 (message, *, level)，但 50 多处调用没跟着改，
+        结果第一次写日志就 TypeError —— 错误处理本身把真正的异常盖掉了。
+        这里同时接受两种形式，调用方不用动。
+        """
+        if args:
+            level, message = message, args[0]
         line = f"[{time.strftime('%H:%M:%S')}] {level.upper():5} {message}"
         with _print_lock:
             if not self.quiet:
