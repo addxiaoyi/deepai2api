@@ -22,7 +22,7 @@ import base64
 from typing import Any
 
 DEFAULT_THRESHOLD = 0.22
-MIN_GOOD = 6  # ORB 好匹配数下限：低于这个数认为没找到
+MIN_GOOD = 10  # SIFT 好匹配数下限：低于这个数认为没找到
 SCALES = (0.8, 0.9, 1.0, 1.1, 1.2, 1.35, 1.5, 1.7, 1.9, 2.1)  # 配合角度扫描，尺度不宜过密
 
 
@@ -103,24 +103,27 @@ def match_one(background_gray, template_gray, scales=SCALES, angles=(0,)):
     return best
 
 
-def orb_locate(background_gray, template_gray, *, ratio: float = 0.75, min_good: int = 6):
-    """用 ORB 特征匹配定位一个图标，返回 (good_count, cx, cy)。
+def sift_locate(background_gray, template_gray, *, ratio: float = 0.8, min_good: int = 10):
+    """用 SIFT 特征匹配定位一个图标，返回 (good_count, cx, cy)。
 
-    为什么不用模板匹配：腾讯背景里的图标是**随机旋转 + 缩放**的，
-    TM_CCOEFF_NORMED 对旋转不敏感，实测分数只有 0.3~0.5（正确命中要 0.6+）。
-    ORB 的描述了天生旋转不变，线稿特征点又密集，正好对症。
+    为什么最后选了 SIFT：
+      · 模板匹配对旋转无效（实测 0.3~0.5 分，命中要 0.6+）
+      · ORB 在 56x50 的线稿上只出 4~5 个好匹配，不够判
+      · SIFT 把提示图放大 2 倍后能出 15~27 个好匹配，稳定可分
+    代价是慢一些（单张 672x480 约 100~200ms），对这个场景完全可以接受。
     """
     import cv2  # noqa: PLC0415
     import statistics  # noqa: PLC0415
 
-    orb = cv2.ORB_create(nfeatures=1000, scaleFactor=1.2, nlevels=8, edgeThreshold=12)
-    kp_t, des_t = orb.detectAndCompute(template_gray, None)
-    kp_b, des_b = orb.detectAndCompute(background_gray, None)
+    sift = cv2.SIFT_create(nfeatures=2000, contrastThreshold=0.01, edgeThreshold=10)
+    # 小图特征点太少，放大 2 倍再提
+    big = cv2.resize(template_gray, None, fx=2, fy=2, interpolation=cv2.INTER_CUBIC)
+    kp_t, des_t = sift.detectAndCompute(big, None)
+    kp_b, des_b = sift.detectAndCompute(background_gray, None)
     if des_t is None or des_b is None or len(kp_t) < 4 or len(kp_b) < 4:
         return (0, -1, -1)
 
-    matcher = cv2.BFMatcher(cv2.NORM_HAMMING)
-    pairs = matcher.knnMatch(des_t, des_b, k=2)
+    pairs = cv2.BFMatcher().knnMatch(des_t, des_b, k=2)
     good = [m for pair in pairs if len(pair) == 2 for m, n in [pair] if m.distance < ratio * n.distance]
     if len(good) < min_good:
         return (len(good), -1, -1)
@@ -134,9 +137,7 @@ def orb_locate(background_gray, template_gray, *, ratio: float = 0.75, min_good:
     radius = max(w, h) * 1.2
     near = [(x, y) for x, y in zip(xs, ys) if abs(x - cx) <= radius and abs(y - cy) <= radius]
     if len(near) >= max(4, min_good // 2):
-        cx = statistics.median([p[0] for p in near])
-        cy = statistics.median([p[1] for p in near])
-        return (len(near), int(cx), int(cy))
+        return (len(near), int(statistics.median([p[0] for p in near])), int(statistics.median([p[1] for p in near])))
     return (len(good), int(cx), int(cy))
 
 
@@ -151,7 +152,7 @@ def solve_images(prompt_png: bytes, background_png: bytes, *, parts: int = 3, th
     results = []
     min_good = MIN_GOOD
     for piece in split_prompt(prompt, parts):
-        good, x, y = orb_locate(work, piece, min_good=min_good)
+        good, x, y = sift_locate(work, piece, min_good=min_good)
         if x < 0 or good < min_good:
             results.append((-1, -1, float(good)))
             continue
