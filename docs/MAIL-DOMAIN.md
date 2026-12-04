@@ -173,3 +173,41 @@ curl -s -X POST https://api.deepai.org/get_user_login_type \
 
 第 3 步最关键：**域名能造地址 ≠ DeepAI 认**。
 我们试过 `vercelspace.shop` 预检通过、注册时仍被拒，所以一定要跑真实注册验证。
+
+---
+
+## 附：DeepAI 的 Google / Apple 社交登录（OAuth）
+
+注册机除了邮箱，还有一条**完全不同的入口**：DeepAI 支持 Google 和 Apple 登录。
+走这条路的账号不需要邮箱验证，登录完 `userprofile.api_key` 直接在。
+
+实测的 DeepAI 侧链路：
+
+```text
+GET https://deepai.org/accounts/google/login/?process=login
+ → accounts.google.com/o/oauth2/v2/auth?client_id=465558899080-....apps.googleusercontent.com
+   &redirect_uri=https://deepai.org/accounts/google/login/callback/&scope=email+profile
+
+GET https://deepai.org/accounts/apple/login/?process=login
+ → appleid.apple.com/auth/authorize?client_id=org.deepai.signin
+   &redirect_uri=https://deepai.org/accounts/apple/login/callback/
+   &response_mode=form_post&scope=name%20email&response_type=code%20id_token
+```
+
+浏览器实测（headless Camoufox）两段都能走到对方登录页：
+
+| provider | 落点 | 账号输入框 |
+|---|---|---|
+| Google | `accounts.google.com/v3/signin/identifier` | `#identifierId` ✅ |
+| Apple | `appleid.apple.com/auth/authorize` | 动态渲染，需 headful 观察 |
+
+用法：
+
+```bash
+python scripts/deepai_oauth.py --provider apple --email me@icloud.com --pw 'xxxx' --headful
+python scripts/deepai_oauth.py --provider google --email me@gmail.com --pw 'xxxx' --headful
+```
+
+> **和 icloud-mail 的联动**：icloud-mail 管理的「主号」就是 Apple ID。
+> 同一个 Apple ID 既能签 `@icloud.com` 隐藏邮箱，也能直接做 DeepAI 的 Apple 登录 ——
+> 一份账号，两条产号路径。
