@@ -27,6 +27,14 @@ SCALES = tuple(round(0.4 + 0.1 * i, 2) for i in range(27))  # 0.4 ~ 3.0
 
 def _decode_data_uri(src: str) -> bytes:
     text = str(src or "")
+    if text.startswith("http://") or text.startswith("https://"):
+        # 腾讯的提示图/背景图都是带签名的 CDN 链接，只能现取
+        import httpx  # noqa: PLC0415
+
+        with httpx.Client(timeout=15, trust_env=False) as client:
+            resp = client.get(text)
+            resp.raise_for_status()
+            return resp.content
     if "," in text and text.startswith("data:"):
         text = text.split(",", 1)[1]
     return base64.b64decode(text)
@@ -114,14 +122,14 @@ def collect_images(page, popup) -> tuple[bytes, bytes]:
                         c.height = el.naturalHeight || r.height;
                         c.getContext('2d').drawImage(el, 0, 0);
                         src = c.toDataURL('image/png');
-                    } catch (e) { continue; }
+                    } catch (e) { /* 跨域就退回原始 URL，Python 侧再下载 */ }
                 }
                 out.push({src, w: r.width, h: r.height, area: r.width * r.height});
             }
             for (const el of pop.querySelectorAll('*')) {
                 const bg = getComputedStyle(el).backgroundImage || '';
                 // 引号可能没有，也可能被单引号包着，统一抓 url(...) 里的内容
-                const m = bg.match(/url\(\s*["\']?(data:[^"\')]+)["\']?\s*\)/);
+                const m = bg.match(/url\(\s*["\']?((?:data:|https?:)[^"\')]+)["\']?\s*\)/);
                 if (!m) continue;
                 const r = el.getBoundingClientRect();
                 if (r.width < 40 || r.height < 40) continue;
