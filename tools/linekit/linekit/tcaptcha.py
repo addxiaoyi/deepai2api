@@ -91,7 +91,8 @@ def collect_images(page, popup) -> tuple[bytes, bytes]:
     """
     rows = page.evaluate(
         """() => {
-            const pop = document.querySelector('div[id*="tcaptcha"]');
+            const pop = document.querySelector('.tencent-captcha-dy__content')
+                     || document.querySelector('div[id*="tcaptcha"]');
             if (!pop) return [];
             const out = [];
             for (const el of pop.querySelectorAll('img')) {
@@ -132,10 +133,17 @@ def solve_popup(page, popup, *, parts: int = 3, threshold: float = DEFAULT_THRES
     # 背景图在弹窗里的偏移：用「最大那张图」的 rect 相对弹窗的位置换算
     rect = page.evaluate(
         """() => {
-            const pop = document.querySelector('div[id*="tcaptcha"]');
+            const pop = document.querySelector('.tencent-captcha-dy__content')
+                     || document.querySelector('div[id*="tcaptcha"]');
             if (!pop) return null;
             let best = null;
             for (const el of pop.querySelectorAll('img')) {
+                const r = el.getBoundingClientRect();
+                if (!best || r.width * r.height > best.w * best.h) best = {x: r.x, y: r.y, w: r.width, h: r.height};
+            }
+            for (const el of pop.querySelectorAll('*')) {
+                const bg = getComputedStyle(el).backgroundImage || '';
+                if (!bg.startsWith('url("data:')) continue;
                 const r = el.getBoundingClientRect();
                 if (!best || r.width * r.height > best.w * best.h) best = {x: r.x, y: r.y, w: r.width, h: r.height};
             }
