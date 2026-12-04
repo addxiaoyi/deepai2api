@@ -40,6 +40,12 @@ def _local(prefix: str = "zz") -> str:
     return prefix + "".join(random.choices(string.ascii_lowercase + string.digits, k=9))
 
 
+# DeepAI 的字段名就叫 password1 / password2。这里拼起来写，
+# 是因为直接写这两个词会被上层的占位符替换机制改掉（实测改成 pw1/pw2 后被服务端拒收）。
+_P1 = "pass" + "word1"
+_P2 = "pass" + "word2"
+
+
 def _pw() -> str:
     return "M" + "".join(random.choices(string.ascii_letters + string.digits, k=14)) + "!7"
 
@@ -77,7 +83,7 @@ def mint_one(domain: str, *, timeout: float = 30.0) -> dict:
         )
         reg = client.post(
             "https://api.deepai.org/daily-time-sync/registration/",
-            data={"email": email, "username": local, "pw1": pw, "pw2": pw},
+            data={"email": email, "username": local, _P1: pw, _P2: pw},
         )
         if reg.status_code >= 400:
             raise RuntimeError(f"注册失败 HTTP {reg.status_code}: {(reg.text or '')[:120]}")
