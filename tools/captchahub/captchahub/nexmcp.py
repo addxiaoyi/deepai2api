@@ -116,7 +116,8 @@ class NexMcpProvider(Provider):
             from .providers import _split_proxy  # noqa: PLC0415
 
             host, port, login, password = _split_proxy(params["proxy"])
-            adapter.update({"proxyAddress": host, "proxyPort": int(port or 0)})
+            # proxyType 是必填的，缺了会 PARAM_INVALID（实测）
+            adapter.update({"proxyType": "http", "proxyAddress": host, "proxyPort": int(port or 0)})
             if login:
                 adapter["proxyLogin"] = login
                 adapter["proxyPassword"] = password
