@@ -382,9 +382,9 @@ class TempmailLol(Provider):
 class PooledMail(Provider):
     """走本项目的邮箱池（DuckMail 等），不依赖外部临时邮箱。
 
-    mail.tm 按 IP 死限流，公开临时邮箱基本不可用；而项目自己的池
-    已经在本地验证过能稳定产号，所以把它接成 CLI 的一个 provider，
-    自动化链路就闭环了：池里领号 → 收码 → 用完标记 used。
+    直接用 MailPool + 单个 DuckMail provider，**不走** mailhub.providers.build()
+    的池模式 —— 那条路会按并发数预租一批号（实测一次租走 9 个），
+    对「一次只注册一个」的 CLI 是纯浪费，而且失败时全变 leased。
     """
 
     name = "pool"
@@ -395,38 +395,48 @@ class PooledMail(Provider):
         from pathlib import Path as _Path
 
         tools_root = _Path(__file__).resolve().parents[2]
-        mailhub_root = tools_root / "mailhub"
-        if str(mailhub_root) not in _sys.path:
-            _sys.path.insert(0, str(mailhub_root))
+        for entry in (tools_root / "mailhub",):
+            if str(entry) not in _sys.path:
+                _sys.path.insert(0, str(entry))
+        from mailhub.pool import MailPool  # noqa: PLC0415
         from mailhub.providers import build  # noqa: PLC0415
 
-        self._inner = build({"provider": provider, "pool": {"db": db or "data/mail-pool.db", "provider": provider}})
+        self._pool = MailPool(db or "data/mail-pool.db")
+        self._inner = build({"provider": provider})
+        self._owner = f"linekit-{os.getpid()}"
+        self._account = None
         self._codes: dict[str, str] = {}
         self.timeout = timeout
 
     def allocate(self, local_part: str = "", domain: str = "") -> Mailbox:
-        account = self._inner.acquire()
-        return Mailbox(address=account.address, provider=self.name, token="", meta={"id": str(getattr(account, "id", ""))})
+        account = self._pool.acquire(self._owner)
+        if account is None:
+            raise LineError("邮箱池里没有可用账号（补货或等租约过期）", kind="pool_empty")
+        self._account = account
+        return Mailbox(address=account.address, provider=self.name, token="", meta={"id": str(account.id)})
 
     def messages(self, box: Mailbox) -> list[Message]:
-        # 外层是轮询：这里只等很短一段，拿不到就返回空，让外层继续等。
         code = self._codes.get(box.address, "")
         if not code:
             try:
                 code = self._inner.wait_code(box.address, timeout=5.0)
-            except Exception:  # noqa: BLE001 - 池里没邮件是常态
+            except Exception:  # noqa: BLE001 - 没邮件是常态
                 code = ""
             if code:
                 self._codes[box.address] = code
         return [Message(subject="verification code", body=code)] if code else []
 
     def close(self) -> None:
+        account = self._account
+        self._account = None
+        if account is None:
+            return
         try:
-            # 一封码都没取到 → 这个号根本没被用上，中立归还，别记失败
-            if not self._codes and hasattr(self._inner, "requeue"):
-                self._inner.requeue()
+            # 一封码都没取到 → 号根本没被用上，中立归还，别记失败
+            if self._codes:
+                self._pool.release(account.id, ok=False)
             else:
-                self._inner.close()
+                self._pool.requeue(account.id)
         except Exception:  # noqa: BLE001
             pass
 
