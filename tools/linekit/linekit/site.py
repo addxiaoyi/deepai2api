@@ -34,6 +34,8 @@ class Site:
     key_json_path: str = "data.key"
     # 发码时可能需要的验证码参数（腾讯云验证码是 ticket + randstr）
     captcha_params: tuple[str, ...] = ()
+    # 腾讯防水墙的 CaptchaAppId（9~10 位数字）；打码平台必需，只给 URL 它不知道是哪个 appid
+    captcha_app_id: str = ""
     login_url: str = ""                 # captcha=browser 时打开的页面
     key_candidates: tuple[tuple[str, str], ...] = ()   # (path, method)
     # 是不是「不需要账号」的匿名线（目前只有 Pollinations）。

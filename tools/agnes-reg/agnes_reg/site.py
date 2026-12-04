@@ -39,6 +39,7 @@ SITE = Site(
     # 发码需要腾讯云验证码：ticket + randstr
     # （2026-11 实测 /api/verification 回 {"code":400,"message":"Captcha verification is required"}）
     captcha_params=("ticket", "randstr"),
+        captcha_app_id="196618561",
     login_url="https://platform.agnes-ai.cn/login",
     # code-signup 用不到这些，但保留空值让 doctor 不误报
     signup_path="",

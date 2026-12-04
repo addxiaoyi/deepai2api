@@ -222,7 +222,10 @@ def from_hub(
         try:
             payload = hub.solve(
                 "tencent",
-                {"url": site.login_url or site.base_url},
+                {
+                    "url": site.login_url or site.base_url,
+                    "app_id": getattr(site, "captcha_app_id", "") or "",
+                },
                 timeout=timeout,
             )
         except Exception as exc:  # noqa: BLE001
