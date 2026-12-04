@@ -150,10 +150,125 @@ def sift_locate(background_gray, template_gray, *, ratio: float = 0.8, min_good:
     return (len(good), int(cx), int(cy))
 
 
+_DINO = None
+
+
+def _dino():
+    """懒加载 DINOv2 ViT-S/14（CPU 即可）。装不上就返回 None，走回退方案。"""
+    global _DINO
+    if _DINO is not None:
+        return _DINO or None
+    try:
+        import torch  # noqa: PLC0415
+
+        model = torch.hub.load("facebookresearch/dinov2", "dinov2_vits14", verbose=False)
+        model.eval()
+        _DINO = model
+    except Exception:  # noqa: BLE001 - 没装 torch 就走回退
+        _DINO = False
+    return _DINO or None
+
+
+def _pad_square(img):
+    import numpy as np  # noqa: PLC0415
+
+    h, w = img.shape[:2]
+    s = max(h, w)
+    out = np.zeros((s, s), dtype=img.dtype)
+    out[(s - h) // 2 : (s - h) // 2 + h, (s - w) // 2 : (s - w) // 2 + w] = img
+    return out
+
+
+def _embed(crop, size: int = 224):
+    import cv2  # noqa: PLC0415
+    import numpy as np  # noqa: PLC0415
+    import torch  # noqa: PLC0415
+
+    model = _dino()
+    img = cv2.resize(crop, (size, size), interpolation=cv2.INTER_AREA).astype(np.float32) / 255.0
+    x = torch.from_numpy(np.stack([img] * 3)).unsqueeze(0)
+    with torch.no_grad():
+        feat = model(x)
+    return torch.nn.functional.normalize(feat, dim=-1)[0]
+
+
+def background_candidates(gray, *, min_area: int = 200, max_area: int = 15000):
+    """从背景图里切出候选图标（等比补边后的线稿裁剪）。"""
+    import cv2  # noqa: PLC0415
+    import numpy as np  # noqa: PLC0415
+
+    mask = cv2.adaptiveThreshold(gray, 255, cv2.ADAPTIVE_THRESH_GAUSSIAN_C, cv2.THRESH_BINARY_INV, 25, 10)
+    mask = cv2.morphologyEx(mask, cv2.MORPH_CLOSE, np.ones((3, 3), np.uint8), iterations=1)
+    cnts, _ = cv2.findContours(mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+    out = []
+    for c in cnts:
+        area = cv2.contourArea(c)
+        if area < min_area or area > max_area:
+            continue
+        x, y, w, h = cv2.boundingRect(c)
+        if w < 18 or h < 18 or w > 150 or h > 150:
+            continue
+        out.append({"box": (x, y, w, h), "crop": _pad_square(255 - gray[y : y + h, x : x + w])})
+    return out
+
+
+def solve_images_dino(prompt_png: bytes, background_png: bytes, *, parts: int = 3, angles=range(0, 360, 45)):
+    """DINOv2 方案：提示图等分 → 每个候选算 embedding → 取余弦相似度最高的。
+
+    为什么提示图要**等分**而不是找轮廓：提示条里图标挨得近，轮廓会把一个图标
+    切成两半（实测城堡被切成 22px 宽的两块）。
+    为什么裁剪要**等比补边**：直接 resize 到 224x224 会把形状拉变形，
+    同样的图 3/3 全错；补成正方形后 3/3 全对。
+    """
+    import cv2  # noqa: PLC0415
+    import numpy as np  # noqa: PLC0415
+    import torch  # noqa: PLC0415
+
+    if _dino() is None:
+        raise RuntimeError("torch/dinov2 未安装")
+
+    prompt = _to_gray(prompt_png)
+    background = _to_gray(background_png)
+    width = prompt.shape[1] // parts
+    prompts = [_pad_square(255 - prompt[:, i * width : (i + 1) * width]) for i in range(parts)]
+    candidates = background_candidates(background)
+    if not candidates or not prompts:
+        return []
+
+    embeds = [_embed(c["crop"]) for c in candidates]
+    used: set[int] = set()
+    results = []
+    for piece in prompts:
+        per_angle = []
+        for angle in angles:
+            h, w = piece.shape[:2]
+            matrix = cv2.getRotationMatrix2D((w / 2, h / 2), angle, 1.0)
+            rotated = cv2.warpAffine(piece, matrix, (w, h), borderValue=0)
+            emb = _embed(rotated)
+            per_angle.append([float(torch.dot(emb, e)) for e in embeds])
+        sims = [max(row[j] for row in per_angle) for j in range(len(candidates))]
+        order = [j for j in sorted(range(len(sims)), key=lambda j: -sims[j]) if j not in used]
+        if not order:
+            break
+        j = order[0]
+        used.add(j)
+        x, y, w, h = candidates[j]["box"]
+        results.append((x + w // 2, y + h // 2, round(sims[j], 4)))
+    return results
+
+
 def solve_images(prompt_png: bytes, background_png: bytes, *, parts: int = 3, threshold: float = DEFAULT_THRESHOLD):
     """纯计算部分：返回 [(x, y, score), ...]，坐标是背景图的像素坐标（中心点）。"""
     prompt = _to_gray(prompt_png, edges=True)
     background = _to_gray(background_png, edges=True)
+
+    # 优先用 DINOv2（实测 3/3 正确）；没装 torch 再退回 SIFT/Hu
+    try:
+        dino_hits = solve_images_dino(prompt_png, background_png, parts=parts)
+        if dino_hits:
+            return dino_hits
+    except Exception:  # noqa: BLE001
+        pass
 
     import cv2  # noqa: PLC0415
 
