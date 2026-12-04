@@ -124,7 +124,7 @@ def collect_images(page, popup) -> tuple[bytes, bytes]:
                         src = c.toDataURL('image/png');
                     } catch (e) { /* 跨域就退回原始 URL，Python 侧再下载 */ }
                 }
-                out.push({src, w: r.width, h: r.height, area: r.width * r.height});
+                out.push({src, w: r.width, h: r.height, area: r.width * r.height, kind: 'img'});
             }
             for (const el of pop.querySelectorAll('*')) {
                 const bg = getComputedStyle(el).backgroundImage || '';
@@ -133,13 +133,13 @@ def collect_images(page, popup) -> tuple[bytes, bytes]:
                 if (!m) continue;
                 const r = el.getBoundingClientRect();
                 if (r.width < 40 || r.height < 40) continue;
-                out.push({src: m[1], w: r.width, h: r.height, area: r.width * r.height});
+                out.push({src: m[1], w: r.width, h: r.height, area: r.width * r.height, kind: 'bg'});
             }
             for (const el of pop.querySelectorAll('canvas')) {
                 const r = el.getBoundingClientRect();
                 if (r.width < 40 || r.height < 40) continue;
                 try {
-                    out.push({src: el.toDataURL('image/png'), w: r.width, h: r.height, area: r.width * r.height});
+                    out.push({src: el.toDataURL('image/png'), w: r.width, h: r.height, area: r.width * r.height, kind: 'canvas'});
                 } catch (e) {}
             }
             return out;
@@ -147,9 +147,24 @@ def collect_images(page, popup) -> tuple[bytes, bytes]:
     )
     if len(rows) < 2:
         raise ValueError(f"弹窗里只找到 {len(rows)} 张图，结构可能变了")
-    rows.sort(key=lambda row: row["area"])
-    prompt = _decode_data_uri(rows[0]["src"])
-    background = _decode_data_uri(rows[-1]["src"])
+
+    # 腾讯的弹窗里有一堆 7x5 的占位图，真正的两张是带 getcapbysig 的 CDN 图：
+    #   提示条 —— 窄而扁（约 83x25）
+    #   背景图 —— 大图（约 330x236），挂在 CSS background 上
+    # 所以按「有签名 URL」+「尺寸」来挑，而不是简单按面积排序。
+    def _signed(row) -> bool:
+        return "getcapbysig" in str(row.get("src", "")) or str(row.get("src", "")).startswith("data:image/png;base64,iVBOR")
+
+    bgs = [r for r in rows if r.get("kind") == "bg"]
+    if bgs:
+        background = _decode_data_uri(max(bgs, key=lambda r: r["area"])["src"])
+    else:
+        background = _decode_data_uri(max(rows, key=lambda r: r["area"])["src"])
+
+    candidates = [r for r in rows if r.get("kind") != "bg" and r["w"] < 130 and r["h"] < 60]
+    if not candidates:
+        candidates = [r for r in rows if r.get("kind") != "bg"]
+    prompt = _decode_data_uri(max(candidates, key=lambda r: r["area"])["src"])
     return prompt, background
 
 
