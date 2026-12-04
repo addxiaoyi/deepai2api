@@ -104,8 +104,19 @@ def collect_images(page, popup) -> tuple[bytes, bytes]:
             for (const el of pop.querySelectorAll('img')) {
                 const r = el.getBoundingClientRect();
                 if (r.width < 8 || r.height < 8) continue;
-                if (!el.src || !el.src.startsWith('data:')) continue;
-                out.push({src: el.src, w: r.width, h: r.height, area: r.width * r.height});
+                let src = el.src || '';
+                if (!src.startsWith('data:')) {
+                    // 背景图可能是 blob:/https:，统一画到 canvas 转 dataURL。
+                    // 跨域会污染 canvas 导致 toDataURL 抛错，那就跳过。
+                    try {
+                        const c = document.createElement('canvas');
+                        c.width = el.naturalWidth || r.width;
+                        c.height = el.naturalHeight || r.height;
+                        c.getContext('2d').drawImage(el, 0, 0);
+                        src = c.toDataURL('image/png');
+                    } catch (e) { continue; }
+                }
+                out.push({src, w: r.width, h: r.height, area: r.width * r.height});
             }
             for (const el of pop.querySelectorAll('*')) {
                 const bg = getComputedStyle(el).backgroundImage || '';
