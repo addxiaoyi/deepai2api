@@ -696,6 +696,31 @@ def build(config: dict[str, Any] | None = None, *, transport: Any = None) -> Mai
             transport=transport,
         )
 
+    if provider in ("icloud", "icloud-mail"):
+        from .providers_extra import IcloudMailProvider
+        return IcloudMailProvider(
+            base=str(cfg.get("base") or os.environ.get("ICLOUD_BASE", "https://api.icloud.com")),
+            pool_key=str(cfg.get("pool_key") or os.environ.get("ICLOUD_POOL_KEY", "")),
+            transport=transport,
+        )
+
+    if provider in ("mailhub", "mail-hub"):
+        from .providers_extra import MailHubProvider
+        return MailHubProvider(
+            base=str(cfg.get("base") or os.environ.get("MAILHUB_BASE", "http://localhost:3100")),
+            api_key=str(cfg.get("api_key") or os.environ.get("MAILHUB_API_KEY", "")),
+            transport=transport,
+        )
+
+    if provider == "authinbox":
+        from .providers_extra import AuthInboxProvider
+        return AuthInboxProvider(
+            base=str(cfg.get("base") or os.environ.get("AUTHINBOX_BASE", "https://authinbox.workers.dev")),
+            api_key=str(cfg.get("api_key") or os.environ.get("AUTHINBOX_API_KEY", "")),
+            domain=str(cfg.get("domain") or os.environ.get("AUTHINBOX_DOMAIN", "")),
+            transport=transport,
+        )
+
     if provider in ("duckmail", "mailtm"):
         return DuckMailProvider(
             str(cfg.get("base") or os.environ.get("DUCKMAIL_BASE", "https://api.duckmail.sbs")),
