@@ -357,13 +357,18 @@ class FixedAddress(Provider):
 
     name = "fixed"
 
-    def __init__(self, *, address: str, proxy: str = "", timeout: float = 30.0) -> None:
+    def __init__(self, *, address: str, proxy: str = "", timeout: float = 30.0, plus: bool = False) -> None:
         if "@" not in address:
             raise SignupError("fixed provider needs a full address (user@domain)")
         self.address = address
+        self.plus = plus
         self.client = build_client(proxy=proxy, timeout=timeout) if proxy else None
 
     def allocate(self, local_part: str = "", domain: str = "") -> Mailbox:
+        # 默认**不加**加号标签：DeepAI 会检测 `+tag` 并回
+        # "Please use your own email address."（实测）。需要加号复用同址时传 plus=True。
+        if not getattr(self, "plus", False):
+            return Mailbox(address=self.address, provider=self.name, token="")
         user, host = self.address.split("@", 1)
         tag = local_part or "".join(random.choices(string.ascii_lowercase + string.digits, k=8))
         tag = re.sub(r"[^a-z0-9._-]", "", tag.lower())
