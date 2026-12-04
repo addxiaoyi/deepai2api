@@ -242,9 +242,37 @@ def collect_images(page, popup) -> tuple[bytes, bytes]:
     return prompt, background
 
 
+def save_sample(prompt_png: bytes, background_png: bytes, *, out_dir: str = "", label: str = "") -> str:
+    """把一对「提示图 + 背景图」存成训练样本。
+
+    自主打码真正的瓶颈不是算法，是**没有数据**：腾讯每次下发的图都不一样，
+    人工标注几十张才能开始训一个 embedding 模型。所以先在跑注册时顺手把图存下来，
+    攒够几百张再谈训练 —— 这一步不做，后面永远是拍脑袋调参数。
+    """
+    import json  # noqa: PLC0415
+    import os  # noqa: PLC0415
+    import time  # noqa: PLC0415
+    from pathlib import Path as _Path  # noqa: PLC0415
+
+    root = _Path(out_dir or os.environ.get("CAPTCHA_DATASET_DIR", "") or "data/captcha-dataset")
+    root.mkdir(parents=True, exist_ok=True)
+    stamp = f"{time.strftime('%Y%m%d-%H%M%S')}-{int(time.time() * 1000) % 1000:03d}"
+    (root / f"{stamp}.prompt.png").write_bytes(prompt_png)
+    (root / f"{stamp}.bg.png").write_bytes(background_png)
+    (root / f"{stamp}.json").write_text(
+        json.dumps({"stamp": stamp, "label": label, "source": "agnes/tcaptcha"}, ensure_ascii=False),
+        encoding="utf-8",
+    )
+    return str(root / stamp)
+
+
 def solve_popup(page, popup, *, parts: int = 3, threshold: float = DEFAULT_THRESHOLD):
     """在弹窗上求解并点击。返回点击过的坐标（相对背景图）。"""
     prompt_png, background_png = collect_images(page, popup)
+    try:
+        save_sample(prompt_png, background_png, label="")
+    except Exception:  # noqa: BLE001 - 存样本失败不该影响解题
+        pass
     hits = solve_images(prompt_png, background_png, parts=parts, threshold=threshold)
 
     box = popup.bounding_box()
