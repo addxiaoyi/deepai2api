@@ -22,6 +22,7 @@ import base64
 from typing import Any
 
 DEFAULT_THRESHOLD = 0.22
+MIN_GOOD = 6  # ORB 好匹配数下限：低于这个数认为没找到
 SCALES = (0.8, 0.9, 1.0, 1.1, 1.2, 1.35, 1.5, 1.7, 1.9, 2.1)  # 配合角度扫描，尺度不宜过密
 
 
@@ -102,6 +103,43 @@ def match_one(background_gray, template_gray, scales=SCALES, angles=(0,)):
     return best
 
 
+def orb_locate(background_gray, template_gray, *, ratio: float = 0.75, min_good: int = 6):
+    """用 ORB 特征匹配定位一个图标，返回 (good_count, cx, cy)。
+
+    为什么不用模板匹配：腾讯背景里的图标是**随机旋转 + 缩放**的，
+    TM_CCOEFF_NORMED 对旋转不敏感，实测分数只有 0.3~0.5（正确命中要 0.6+）。
+    ORB 的描述了天生旋转不变，线稿特征点又密集，正好对症。
+    """
+    import cv2  # noqa: PLC0415
+    import statistics  # noqa: PLC0415
+
+    orb = cv2.ORB_create(nfeatures=1000, scaleFactor=1.2, nlevels=8, edgeThreshold=12)
+    kp_t, des_t = orb.detectAndCompute(template_gray, None)
+    kp_b, des_b = orb.detectAndCompute(background_gray, None)
+    if des_t is None or des_b is None or len(kp_t) < 4 or len(kp_b) < 4:
+        return (0, -1, -1)
+
+    matcher = cv2.BFMatcher(cv2.NORM_HAMMING)
+    pairs = matcher.knnMatch(des_t, des_b, k=2)
+    good = [m for pair in pairs if len(pair) == 2 for m, n in [pair] if m.distance < ratio * n.distance]
+    if len(good) < min_good:
+        return (len(good), -1, -1)
+
+    xs = [kp_b[m.trainIdx].pt[0] for m in good]
+    ys = [kp_b[m.trainIdx].pt[1] for m in good]
+    cx, cy = statistics.median(xs), statistics.median(ys)
+
+    # 去掉离群点再算一次：真实图标是紧凑一团，误匹配会散得很开
+    h, w = template_gray.shape[:2]
+    radius = max(w, h) * 1.2
+    near = [(x, y) for x, y in zip(xs, ys) if abs(x - cx) <= radius and abs(y - cy) <= radius]
+    if len(near) >= max(4, min_good // 2):
+        cx = statistics.median([p[0] for p in near])
+        cy = statistics.median([p[1] for p in near])
+        return (len(near), int(cx), int(cy))
+    return (len(good), int(cx), int(cy))
+
+
 def solve_images(prompt_png: bytes, background_png: bytes, *, parts: int = 3, threshold: float = DEFAULT_THRESHOLD):
     """纯计算部分：返回 [(x, y, score), ...]，坐标是背景图的像素坐标（中心点）。"""
     prompt = _to_gray(prompt_png, edges=True)
@@ -111,22 +149,16 @@ def solve_images(prompt_png: bytes, background_png: bytes, *, parts: int = 3, th
 
     work = background.copy()
     results = []
+    min_good = MIN_GOOD
     for piece in split_prompt(prompt, parts):
-        score, x, y, w, h = match_one(work, piece)
-        if score < threshold:
-            results.append((-1, -1, score))
+        good, x, y = orb_locate(work, piece, min_good=min_good)
+        if x < 0 or good < min_good:
+            results.append((-1, -1, float(good)))
             continue
-        results.append((x + w // 2, y + h // 2, score))
-        # 关键：把命中区域涂黑，避免下一个图标又匹配到同一个位置。
-        # 不加这一步，两个形状相近的图标会双双落到同一处（实测点两次同一个点）。
-        pad = max(14, w)  # 按图标尺度遮，留太小会漏掉相邻的同一个图标
-        cv2.rectangle(
-            work,
-            (max(0, x - pad), max(0, y - pad)),
-            (min(work.shape[1] - 1, x + w + pad), min(work.shape[0] - 1, y + h + pad)),
-            0,
-            -1,
-        )
+        results.append((x, y, float(good)))
+        # 命中后遮罩，避免下一个图标又落到同一处
+        pad = max(20, piece.shape[1])
+        cv2.circle(work, (x, y), pad, 0, -1)
     return results
 
 
