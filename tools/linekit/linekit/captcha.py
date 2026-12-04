@@ -225,6 +225,9 @@ def from_hub(
                 {
                     "url": site.login_url or site.base_url,
                     "app_id": getattr(site, "captcha_app_id", "") or "",
+                    # 腾讯票据和出口 IP 绑定：打码必须和提交用同一个代理，
+                    # 否则解出来的 ticket 一定被判无效（实测踩过）
+                    "proxy": proxy,
                 },
                 # 腾讯产品自身超时 144s，hub 给 120 会把它掐断（实测 121s 失败）
                 timeout=max(timeout, 240.0),
