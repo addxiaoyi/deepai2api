@@ -77,3 +77,14 @@ def test_solve_without_key_is_unavailable():
     result = provider.solve(TENCENT, SPECS[TENCENT], {"url": "https://x"}, timeout=5)
     assert not result.ok
     assert "CAPTCHA_KEY" in str(result.detail)
+
+def test_task_sends_appid_when_given():
+    provider = ExternalProvider(client_key="k", transport=httpx.MockTransport(lambda r: httpx.Response(200, json={})))
+    task = provider._task(TENCENT, SPECS[TENCENT], {"url": "https://x/login", "app_id": "199999164"})
+    assert task["appId"] == "199999164"
+
+
+def test_task_omits_appid_when_empty():
+    provider = ExternalProvider(client_key="k", transport=httpx.MockTransport(lambda r: httpx.Response(200, json={})))
+    task = provider._task(TENCENT, SPECS[TENCENT], {"url": "https://x/login"})
+    assert "appId" not in task

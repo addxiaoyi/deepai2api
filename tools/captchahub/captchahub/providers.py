@@ -197,6 +197,9 @@ class ExternalProvider(Provider):
         # 腾讯的 websiteKey 可以留空（服务自己从页面取 appid）；其它种类必须带
         if params.get("sitekey") or kind != TENCENT:
             task["websiteKey"] = params.get("sitekey", "")
+        # 腾讯要求 CaptchaAppId（9~10 位数字），字段名是 appId
+        if params.get("app_id"):
+            task["appId"] = str(params["app_id"])
         for key in ("action", "cdata", "userAgent", "uuid", "vid"):
             if params.get(key):
                 task[key] = params[key]

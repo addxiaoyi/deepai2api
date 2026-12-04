@@ -3,18 +3,20 @@
 > 适用：agnes 这类「腾讯 tcaptcha 点选」注册线。本地自研尝试过四轮（模板 / ORB / SIFT / DINOv2），
 > 离线能做到 3/3，线上稳定性不够 —— 这条线改用按次付费的打码服务。
 
-## 一、支持哪些平台
+## 一、支持哪些平台（实测核对过）
 
-全部走 **2captcha 兼容协议**（`createTask` / `getTaskResult`），所以下面这些都能直接接：
+**先纠正一个常见误解**：YesCaptcha 和 CapSolver 的任务表里**都没有腾讯防水墙** ——
+它们主打 reCAPTCHA / hCaptcha / Turnstile / GeeTest。腾讯要单独找支持它的平台。
 
-| 平台 | 接入地址 | 备注 |
-|---|---|---|
-| **YesCaptcha** | `https://api.yescaptcha.com` | 国内可直连，腾讯支持好 |
-| Capsolver | `https://api.capsolver.com` | |
-| 云码 | 按其文档 | |
-| 2captcha | `https://api.2captcha.com` | 海外，延迟高 |
+| 平台 | 腾讯单价 | 协议 | 备注 |
+|---|---|---|---|
+| **NexCaptcha**（推荐） | **$4.49 / 千次**（≈¥0.032/次） | **2captcha 兼容**，`TencentTaskProxyless` | 成功率 98.7%，中位 6.0s，P95 13.6s；送免费测试额度；支持支付宝/微信 |
+| EveryInfra | **$2.5 / 千次**（≈¥0.018/次） | 自有协议 `POST /api/v1/captcha` | 更便宜，但要另写一个 provider（约 40 行） |
+| 其它 | — | — | 需自行核对是否支持 Tencent |
 
-腾讯的任务类型用的是 **`TencentTaskProxyless`**（不需要代理，服务自己开浏览器解）。
+**结论**：要「零改造 + 稳」选 NexCaptcha；要「极致便宜」选 EveryInfra，我给它写个适配器即可。
+
+腾讯必填两个参数：`websiteURL`（注册页地址）+ `appId`（页面里的 `CaptchaAppId`，9~10 位纯数字）。
 
 ## 二、配置
 
