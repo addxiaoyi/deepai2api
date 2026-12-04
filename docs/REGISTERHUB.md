@@ -304,6 +304,11 @@ python -m mailhub pool replenish --dry-run     # 只算缺多少，不造号
 > linekit 原来也逐请求上报，跟钩子会**重复计数**（3 次禁用变成 1.5 次）。
 > 已把它的成功路径上报去掉，只保留传输异常那条（脱离网关单跑时仍有数据）。
 
+**实测踩到的坑（httpx 0.28）**：`client.proxy` 从 0.28 起是 `None` —— 代理被藏进
+transport 里了。钩子一开始只读 `client.proxy`，结果真跑注册机时 **probe 全失败、
+报告文件却是空的**。现在改成在 `Client.__init__` 时把 `proxy=` 参数记到
+`client._dcg_proxy`，`send` 时优先读它，读不到再回落 `client.proxy`（兼容 0.27-）。
+
 ```
 一轮结束：健康 2/2，池异常 0，补池 0，导出清理 0，缓存清理 0，打码 OK，养号 0，捞回 0，代理 3，代理回写 12，data 50.9MB
 ```

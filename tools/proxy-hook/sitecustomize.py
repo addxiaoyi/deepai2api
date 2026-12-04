@@ -62,12 +62,28 @@ def _install() -> None:
     except Exception:  # noqa: BLE001 - 没装 httpx 就没什么可做的
         return
 
+    original_init = httpx.Client.__init__
     original_send = httpx.Client.send
+
+    def patched_init(self, *args, **kwargs):  # type: ignore[no-untyped-def]
+        # httpx 0.28 起 `client.proxy` 不再保留构造参数（代理藏在 transport 里），
+        # 所以必须在这里把用户传的 proxy 记下来，否则 send 时根本不知道用的哪条线。
+        proxy = kwargs.get("proxy", None)
+        if proxy is None and "proxies" in kwargs:
+            proxy = kwargs.get("proxies")
+        try:
+            setattr(self, "_dcg_proxy", str(proxy) if proxy else "")
+        except Exception:  # noqa: BLE001
+            pass
+        return original_init(self, *args, **kwargs)
 
     def send(self, request, **kwargs):  # type: ignore[no-untyped-def]
         proxy = ""
         try:
-            proxy = str(getattr(self, "proxy", "") or "")
+            proxy = str(getattr(self, "_dcg_proxy", "") or "")
+            if not proxy:
+                # 兼容老版本 httpx（<=0.27 会把字符串留在 client.proxy 上）
+                proxy = str(getattr(self, "proxy", "") or "")
         except Exception:  # noqa: BLE001
             proxy = ""
 
@@ -105,6 +121,7 @@ def _install() -> None:
             )
         return response
 
+    httpx.Client.__init__ = patched_init  # type: ignore[assignment]
     httpx.Client.send = send  # type: ignore[assignment]
     _PATCHED = True
 
