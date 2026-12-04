@@ -22,7 +22,7 @@ import base64
 from typing import Any
 
 DEFAULT_THRESHOLD = 0.22
-SCALES = tuple(round(0.4 + 0.1 * i, 2) for i in range(27))  # 0.4 ~ 3.0
+SCALES = (0.8, 0.9, 1.0, 1.1, 1.2, 1.35, 1.5, 1.7, 1.9, 2.1)  # 配合角度扫描，尺度不宜过密
 
 
 def _decode_data_uri(src: str) -> bytes:
@@ -64,22 +64,41 @@ def split_prompt(prompt_gray, parts: int = 3):
     return [prompt_gray[:, i * step : (i + 1) * step] for i in range(parts)]
 
 
-def match_one(background_gray, template_gray, scales=SCALES):
-    """多尺度模板匹配，返回 (score, x, y, w, h)。"""
+def _rotate(image, angle: float):
+    import cv2  # noqa: PLC0415
+
+    h, w = image.shape[:2]
+    center = (w / 2.0, h / 2.0)
+    matrix = cv2.getRotationMatrix2D(center, angle, 1.0)
+    cos, sin = abs(matrix[0, 0]), abs(matrix[0, 1])
+    nw, nh = int(h * sin + w * cos), int(h * cos + w * sin)
+    matrix[0, 2] += nw / 2.0 - center[0]
+    matrix[1, 2] += nh / 2.0 - center[1]
+    return cv2.warpAffine(image, matrix, (nw, nh), flags=cv2.INTER_LINEAR, borderValue=0)
+
+
+def match_one(background_gray, template_gray, scales=SCALES, angles=tuple(range(-180, 180, 20))):
+    """多尺度 + 多角度模板匹配，返回 (score, x, y, w, h)。
+
+    腾讯背景里的图标是**随机旋转**的，只做尺度扫描分数上不去（实测 0.3~0.5，
+    正确命中应该在 0.6 以上），所以要连角度一起扫。
+    """
     import cv2  # noqa: PLC0415
 
     best = (-1.0, 0, 0, 0, 0)
     bh, bw = background_gray.shape[:2]
-    for scale in scales:
-        th = int(template_gray.shape[0] * scale)
-        tw = int(template_gray.shape[1] * scale)
-        if th < 8 or tw < 8 or th >= bh or tw >= bw:
-            continue
-        tpl = cv2.resize(template_gray, (tw, th), interpolation=cv2.INTER_AREA)
-        res = cv2.matchTemplate(background_gray, tpl, cv2.TM_CCOEFF_NORMED)
-        _, max_val, _, max_loc = cv2.minMaxLoc(res)
-        if max_val > best[0]:
-            best = (float(max_val), int(max_loc[0]), int(max_loc[1]), tw, th)
+    for angle in angles:
+        rotated = template_gray if angle == 0 else _rotate(template_gray, angle)
+        for scale in scales:
+            th = int(rotated.shape[0] * scale)
+            tw = int(rotated.shape[1] * scale)
+            if th < 8 or tw < 8 or th >= bh or tw >= bw:
+                continue
+            tpl = cv2.resize(rotated, (tw, th), interpolation=cv2.INTER_AREA)
+            res = cv2.matchTemplate(background_gray, tpl, cv2.TM_CCOEFF_NORMED)
+            _, max_val, _, max_loc = cv2.minMaxLoc(res)
+            if max_val > best[0]:
+                best = (float(max_val), int(max_loc[0]), int(max_loc[1]), tw, th)
     return best
 
 
