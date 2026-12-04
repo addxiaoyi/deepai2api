@@ -100,7 +100,7 @@ def solve_images(prompt_png: bytes, background_png: bytes, *, parts: int = 3, th
         results.append((x + w // 2, y + h // 2, score))
         # 关键：把命中区域涂黑，避免下一个图标又匹配到同一个位置。
         # 不加这一步，两个形状相近的图标会双双落到同一处（实测点两次同一个点）。
-        pad = max(4, w // 4)
+        pad = max(14, w)  # 按图标尺度遮，留太小会漏掉相邻的同一个图标
         cv2.rectangle(
             work,
             (max(0, x - pad), max(0, y - pad)),
