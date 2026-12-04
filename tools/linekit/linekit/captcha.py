@@ -105,6 +105,17 @@ def from_browser(
             except Exception:  # noqa: BLE001
                 continue
 
+        # 邮箱填完到图标变成「可发送」有延迟：直接点会点空，
+        # 然后落到「继续」上，页面只弹"请输入验证码"，请求根本不会发出去。
+        try:
+            page.wait_for_selector("img[alt='can send']", timeout=8000)
+        except Exception:  # noqa: BLE001
+            try:
+                page.locator("input#email").first.blur()
+            except Exception:  # noqa: BLE001
+                pass
+            page.wait_for_timeout(1500)
+
         # 2) 有些站把发码做成输入框右侧的小图标（agnes: img[alt="send"]），
         #    比文字按钮更隐蔽，先单独试一遍。
         # 注意图标有两态：邮箱没填好是 alt="send"，填好后变成 alt="can send"。
