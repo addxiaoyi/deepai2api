@@ -107,7 +107,14 @@ def from_browser(
 
         # 2) 有些站把发码做成输入框右侧的小图标（agnes: img[alt="send"]），
         #    比文字按钮更隐蔽，先单独试一遍。
-        for selector in ("img[alt='send']", "#verification_code ~ * img", ".ant-input-suffix img"):
+        # 注意图标有两态：邮箱没填好是 alt="send"，填好后变成 alt="can send"。
+        # 只认 "send" 会在填完邮箱后正好点空（元素已经被替换掉了）。
+        for selector in (
+            "img[alt='can send']",
+            "img[alt='send']",
+            "#verification_code ~ * img",
+            ".ant-input-suffix img",
+        ):
             try:
                 icon = page.locator(selector).first
                 if icon.count():
