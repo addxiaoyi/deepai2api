@@ -1,5 +1,6 @@
 """AWS Builder ID 注册机。"""
 
+from .driver import BaseDriver, DriverError, PlaywrightDriver, StaticDriver, build_driver
 from .registrar import (
     REGIONS,
     STEPS,
@@ -16,6 +17,11 @@ __all__ = [
     "generate_password",
     "REGIONS",
     "STEPS",
+    "BaseDriver",
+    "DriverError",
+    "StaticDriver",
+    "PlaywrightDriver",
+    "build_driver",
 ]
 
-__version__ = "0.1.0"
+__version__ = "0.2.0"

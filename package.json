@@ -144,7 +144,8 @@
     "test:capture": "node --test tests/capture-bridge.test.mjs",
     "test:site-adapters": "node --test tests/site-adapters.test.mjs",
     "test:muse": "node --test tests/muse-relay.test.mjs && python -m pytest tools/muse/tests -q",
-    "test:builderid": "python -m pytest tools/builderid-reg/tests -q"
+    "test:builderid": "python -m pytest tools/builderid-reg/tests -q",
+    "builderid": "python tools/builderid-reg/cli.py"
   },
   "engines": {
     "node": ">=20"

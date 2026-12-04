@@ -4518,6 +4518,7 @@ export function createGateway({ config, lane, store, scheduler, log = () => {} }
     if (await handleQuickworkRoutes(req, res, path)) return;
 
     // 六条 OpenAI 兼容线的反代面：/<line>/v1/*（鉴权在上面的 auth 里做过）
+    // Muse 反代前缀：/muse/v1/（媒体走 /muse/media/）
     // Muse 媒体代取：上游签名地址会过期，也可能暴露账号，
     // 所以对外只给 /muse/media/<hash>，由网关拿 token 再取一次。
     if (path.startsWith("/muse/media/")) {
