@@ -109,12 +109,19 @@ def collect_images(page, popup) -> tuple[bytes, bytes]:
             }
             for (const el of pop.querySelectorAll('*')) {
                 const bg = getComputedStyle(el).backgroundImage || '';
-                if (!bg.startsWith('url("data:')) continue;
-                const m = bg.match(/url\\("(data:[^"]+)"\\)/);
+                // 引号可能没有，也可能被单引号包着，统一抓 url(...) 里的内容
+                const m = bg.match(/url\(\s*["\']?(data:[^"\')]+)["\']?\s*\)/);
                 if (!m) continue;
                 const r = el.getBoundingClientRect();
-                if (r.width < 8 || r.height < 8) continue;
+                if (r.width < 40 || r.height < 40) continue;
                 out.push({src: m[1], w: r.width, h: r.height, area: r.width * r.height});
+            }
+            for (const el of pop.querySelectorAll('canvas')) {
+                const r = el.getBoundingClientRect();
+                if (r.width < 40 || r.height < 40) continue;
+                try {
+                    out.push({src: el.toDataURL('image/png'), w: r.width, h: r.height, area: r.width * r.height});
+                } catch (e) {}
             }
             return out;
         }"""
