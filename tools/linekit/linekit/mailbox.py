@@ -153,9 +153,12 @@ class MailTm(Provider):
 
     def allocate(self, local_part: str = "", domain: str = "") -> Mailbox:
         domain = domain or self._domain()
-        local = re.sub(r"[^a-z0-9._-]", "", (local_part or "").lower())[:32] or (
-            "u" + "".join(random.choices(string.ascii_lowercase + string.digits, k=9))
-        )
+        # mail.tm 对用户名卡得紧：只认 a-z0-9，且长名字容易被判 "not valid"。
+        # persona 生成的是 yukikeller89 这种 12 位名字，实测会被拒；
+        # 统一裁到 10 位并去掉所有非字母数字，短了就补随机。
+        local = re.sub(r"[^a-z0-9]", "", (local_part or "").lower())[:10]
+        if len(local) < 4:
+            local = "u" + "".join(random.choices(string.ascii_lowercase + string.digits, k=9))
         address = f"{local}@{domain}"
         password = "M" + "".join(random.choices(string.ascii_letters + string.digits, k=14)) + "!7"
         created = _post_with_retry(
