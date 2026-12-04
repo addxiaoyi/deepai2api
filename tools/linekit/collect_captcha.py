@@ -65,6 +65,16 @@ def collect_one(page, out_dir: str) -> bool:
     prompt, background = T.collect_images(page, popup)
     if len(prompt) < 500 or len(background) < 5000:
         return False
+
+    # 质量过滤：加载失败的图会变成纯噪声/纯色，这种样本标了也是噪声。
+    # 用标准差判断——正常线稿图的对比度远高于 8。
+    import numpy as np  # noqa: PLC0415
+
+    pg = T._to_gray(prompt)
+    bg = T._to_gray(background)
+    if float(np.std(pg)) < 8.0 or float(np.std(bg)) < 8.0:
+        print("  skip: 图像对比度过低（可能是加载失败）", flush=True)
+        return False
     stamp = T.save_sample(prompt, background, out_dir=out_dir, label="")
     print(f"  saved {stamp}", flush=True)
     return True
