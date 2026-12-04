@@ -406,11 +406,21 @@ def collect_images(page, popup) -> tuple[bytes, bytes]:
     try:
         prompt_row = page.evaluate(
             """() => {
-                const el = document.querySelector('.tencent-captcha-dy__full-header-left img')
-                        || document.querySelector('.tencent-captcha-dy__full-header-wrap img');
-                if (!el || !el.src) return null;
-                const r = el.getBoundingClientRect();
-                return {src: el.src, w: r.width, h: r.height, area: r.width * r.height, kind: 'prompt'};
+                // header-left 里第一个 img 往往是折叠箭头「◁」，真正的提示条是**最宽**那张。
+                // 只取第一个会得到箭头图（实测所有样本都切成了「◁」）。
+                const scope = document.querySelector('.tencent-captcha-dy__full-header-left')
+                           || document.querySelector('.tencent-captcha-dy__full-header-wrap');
+                if (!scope) return null;
+                let best = null;
+                for (const el of scope.querySelectorAll('img')) {
+                    if (!el.src) continue;
+                    const r = el.getBoundingClientRect();
+                    if (r.width < 40) continue;            // 箭头只有 ~20px
+                    if (!best || r.width > best.w) {
+                        best = {src: el.src, w: r.width, h: r.height, area: r.width * r.height, kind: 'prompt'};
+                    }
+                }
+                return best;
             }"""
         )
     except Exception:  # noqa: BLE001
