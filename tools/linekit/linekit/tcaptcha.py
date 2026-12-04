@@ -345,6 +345,45 @@ def solve_images(prompt_png: bytes, background_png: bytes, *, parts: int = 3, th
     return results
 
 
+def extract_app_id(page) -> str:
+    """从页面里抓腾讯防水墙的 CaptchaAppId（9~10 位数字）。
+
+    打码平台（NexCaptcha / EveryInfra）都要这个值 —— 只给 URL 它们不知道是哪个 appid。
+    三条路，从最准到兜底：
+      ① performance entries 里 t.captcha.qq.com / captcha.qcloud.com 请求的 aid 参数
+      ② 已弹出的 iframe src 里的 aid
+      ③ 整页 HTML 正则扫 CaptchaAppId / aid
+    """
+    import re  # noqa: PLC0415
+
+    try:
+        aid = page.evaluate(
+            """() => {
+                const urls = performance.getEntriesByType('resource').map(e => e.name)
+                    .filter(n => /t\.captcha\.qq\.com|captcha\.qcloud\.com/.test(n));
+                for (const u of urls) {
+                    try { const a = new URL(u).searchParams.get('aid'); if (a) return a; } catch (e) {}
+                }
+                const f = document.querySelector('iframe[src*="t.captcha.qq.com"]');
+                if (f && f.src) {
+                    try { const a = new URL(f.src).searchParams.get('aid'); if (a) return a; } catch (e) {}
+                }
+                return '';
+            }"""
+        )
+        if aid and re.fullmatch(r"\d{9,10}", str(aid)):
+            return str(aid)
+    except Exception:  # noqa: BLE001
+        pass
+
+    try:
+        html = page.content()
+    except Exception:  # noqa: BLE001
+        return ""
+    match = re.search(r'(?:CaptchaAppId|\baid\b)["\'\s:=]{1,4}["\']?(\d{9,10})', html, re.I)
+    return match.group(1) if match else ""
+
+
 def collect_images_via_screenshot(page, popup):
     """整张弹窗截图，按固定版式切出「提示条」和「背景图」。
 
