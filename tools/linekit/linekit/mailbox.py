@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import email
 import imaplib
+import os
 import random
 import re
 import string
@@ -378,6 +379,54 @@ class TempmailLol(Provider):
         return [self.domain] if self.domain else []
 
 
+class PooledMail(Provider):
+    """走本项目的邮箱池（DuckMail 等），不依赖外部临时邮箱。
+
+    mail.tm 按 IP 死限流，公开临时邮箱基本不可用；而项目自己的池
+    已经在本地验证过能稳定产号，所以把它接成 CLI 的一个 provider，
+    自动化链路就闭环了：池里领号 → 收码 → 用完标记 used。
+    """
+
+    name = "pool"
+    supports_custom_domain = False
+
+    def __init__(self, *, db: str = "", provider: str = "duckmail", timeout: float = 600.0) -> None:
+        import sys as _sys
+        from pathlib import Path as _Path
+
+        tools_root = _Path(__file__).resolve().parents[2]
+        mailhub_root = tools_root / "mailhub"
+        if str(mailhub_root) not in _sys.path:
+            _sys.path.insert(0, str(mailhub_root))
+        from mailhub.providers import build  # noqa: PLC0415
+
+        self._inner = build({"provider": provider, "pool": {"db": db or "data/mail-pool.db", "provider": provider}})
+        self._codes: dict[str, str] = {}
+        self.timeout = timeout
+
+    def allocate(self, local_part: str = "", domain: str = "") -> Mailbox:
+        account = self._inner.acquire()
+        return Mailbox(address=account.address, provider=self.name, token="", meta={"id": str(getattr(account, "id", ""))})
+
+    def messages(self, box: Mailbox) -> list[Message]:
+        # 外层是轮询：这里只等很短一段，拿不到就返回空，让外层继续等。
+        code = self._codes.get(box.address, "")
+        if not code:
+            try:
+                code = self._inner.wait_code(box.address, timeout=5.0)
+            except Exception:  # noqa: BLE001 - 池里没邮件是常态
+                code = ""
+            if code:
+                self._codes[box.address] = code
+        return [Message(subject="verification code", body=code)] if code else []
+
+    def close(self) -> None:
+        try:
+            self._inner.close()
+        except Exception:  # noqa: BLE001
+            pass
+
+
 def build_provider(mail_cfg: Any, *, proxy: str = "") -> Provider:
     name = (getattr(mail_cfg, "provider", "") or "imap").strip().lower()
     if name == "imap":
@@ -391,6 +440,11 @@ def build_provider(mail_cfg: Any, *, proxy: str = "") -> Provider:
         )
     if name == "mailtm":
         return MailTm(domain=mail_cfg.domain, proxy=proxy)
+    if name in ("pool", "duckmail"):
+        return PooledMail(
+            db=os.environ.get("MAILHUB_POOL_DB", "data/mail-pool.db"),
+            provider="duckmail",
+        )
     if name == "fixed":
         return FixedAddress(address=mail_cfg.address, proxy=proxy)
     if name == "tempmail_lol":

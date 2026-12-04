@@ -243,7 +243,7 @@ def build_parser(site: Site) -> argparse.ArgumentParser:
     def common(p: argparse.ArgumentParser) -> None:
         p.add_argument("-n", "--count", type=int, default=0)
         p.add_argument("-c", "--concurrency", type=int, default=0)
-        p.add_argument("--mail-provider", choices=["imap", "fixed", "mailtm", "tempmail_lol"])
+        p.add_argument("--mail-provider", choices=["imap", "fixed", "mailtm", "tempmail_lol", "pool", "duckmail"])
         p.add_argument("--mail-domain")
         p.add_argument("--mail-domains", nargs="+")
         p.add_argument("--mail-address")
