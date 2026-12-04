@@ -23,6 +23,7 @@ from .kinds import (
 )
 from .ohmy import OhMyCaptchaProvider
 from .pigeonw import PigeonwProvider
+from .nexmcp import NexMcpProvider
 from .providers import (
     BrowserProvider,
     ExternalProvider,
@@ -48,6 +49,7 @@ def default_providers(*, log=None, browser_headless: bool = True) -> list[Provid
         # 备用：本地过不去（整页 cf_clearance / 本地没起）才轮到，按成功计费
         PigeonwProvider(),
         LocalSolverProvider(),
+        NexMcpProvider(),   # 腾讯防水墙：只有它支持，走 MCP
         ExternalProvider(),
         PxProvider(),
         ManualProvider(),
