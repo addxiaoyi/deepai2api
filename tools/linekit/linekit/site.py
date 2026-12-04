@@ -36,6 +36,10 @@ class Site:
     captcha_params: tuple[str, ...] = ()
     login_url: str = ""                 # captcha=browser 时打开的页面
     key_candidates: tuple[tuple[str, str], ...] = ()   # (path, method)
+    # 是不是「不需要账号」的匿名线（目前只有 Pollinations）。
+    # 不能用 key_candidates 是否为空来判断 —— 像 agnes 走 create_key 接口，
+    # key_candidates 天然是空的，结果是注册流程被跳过、写出一个 anon@agnes 的假账号。
+    anonymous: bool = False
     key_prefix: str = "sk-"
     models: tuple[str, ...] = ()
     free_suffix: str = ""                # 聚合站：免费模型后缀（如 ":free" / "-free"）

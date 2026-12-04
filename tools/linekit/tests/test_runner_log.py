@@ -71,3 +71,28 @@ def test_all_runner_files_use_compatible_signature():
         if "def log(self" not in text:
             continue
         assert "*args" in text.split("def log(self", 1)[1].split(")", 1)[0], f"{path} 缺少兼容参数"
+
+def test_key_candidates_empty_does_not_mean_anonymous():
+    """agnes 走 create_key 接口，key_candidates 天然为空。
+
+    以前用 `not key_candidates` 判断匿名，结果 agnes 根本不去注册，
+    直接写出一个 anon@agnes / apiKey="" 的假账号，还记成功。
+    现在匿名必须显式声明。
+    """
+    from linekit.site import Site
+
+    site = Site(id="x", name="X", base_url="https://x", api_base="https://x/v1", register_path="/api/user/register")
+    assert site.key_candidates == ()
+    assert site.anonymous is False
+
+
+def test_pollinations_is_explicitly_anonymous():
+    import importlib.util
+    from pathlib import Path as _P
+
+    root = _P(__file__).resolve().parents[2]
+    path = root / "pollinations-reg" / "pollinations_reg" / "site.py"
+    spec = importlib.util.spec_from_file_location("poll_site", path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    assert module.SITE.anonymous is True

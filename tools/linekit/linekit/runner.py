@@ -152,7 +152,7 @@ class Runner:
                 "mail_provider": self.cfg.mail.provider,
                 "mail_domains": self.cfg.domains(),
                 "verify_email": self.cfg.verify_email,
-                "anonymous": not bool(self.site.key_candidates),
+                "anonymous": bool(getattr(self.site, "anonymous", False)),
             }
         )
         created: list[dict[str, Any]] = []
@@ -231,7 +231,7 @@ class Runner:
         email = ""
         try:
             # 匿名线（Pollinations）：不注册，直接产出一条"无 Key 账号"
-            if not self.site.key_candidates:
+            if getattr(self.site, "anonymous", False):
                 record = anon_session(self.site, proxy=proxy, timeout=self.cfg.timeout)
                 self.store.add(record, engine="anonymous", proxy=proxy)
                 self._release(proxy, ok=True)

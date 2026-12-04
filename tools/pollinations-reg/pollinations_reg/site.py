@@ -6,6 +6,7 @@ from linekit.site import Site
 
 SITE = Site(
     id="pollinations",
+    anonymous=True,  # 无需账号，匿名 + IP 限速
     name="Pollinations AI",
     base_url="https://gen.pollinations.ai",
     api_base="https://gen.pollinations.ai/v1",
@@ -18,7 +19,7 @@ SITE = Site(
     credits_path="",
     key_candidates=(
         
-    ),
+),
     key_prefix="",
     models=(
         "openai",
