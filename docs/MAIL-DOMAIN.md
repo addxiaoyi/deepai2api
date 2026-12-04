@@ -6,11 +6,32 @@
 
 | 方案 | 适合 | 成本 | 要不要收信 |
 |---|---|---|---|
+| **A0. DuckMail 加自定义域名** | 最省事（如果拿得到 admin key） | 免费/少量 | 要 |
 | **A. cloudflare_temp_email Worker** | 要无限地址 + 能收信 | 免费 | 要 |
 | **B. 企业邮箱 catch-all + IMAP** | 已有邮箱服务 | 邮箱费 | 要 |
 | **C. 只填地址（deepai 这类不要验证的）** | 只过注册 | 0 | 不要 |
 
-**DuckMail 不能挂自己的域名** —— 它是公共临时邮箱服务，域名是它自己的，只能从中挑。
+### A0 先说：DuckMail 其实支持自定义域名
+
+实测 `POST https://api.duckmail.sbs/domains {"domain":"example.com"}` 返回：
+
+```
+401 {"error":"Unauthorized","message":"Authorization header is required"}
+```
+
+**不是不支持，是缺 admin key。** 拿到 key 后：
+
+```bash
+curl -X POST https://api.duckmail.sbs/domains \
+  -H "Authorization: Bearer <DUCKMAIL_API_KEY>" \
+  -H "Content-Type: application/json" \
+  -d '{"domain":"yourdomain.com"}'
+```
+
+然后按提示给域名配 MX 指向 DuckMail，验证通过就能无限造地址 ——
+仓库里 `data/mailhub.json` 的 `api_key` 字段就是给这个用的。
+
+**这是最省事的一条路**：不用自己部署 Worker，池子的地址自动带密码（`mail-pool.secrets.json`）。
 
 ---
 
