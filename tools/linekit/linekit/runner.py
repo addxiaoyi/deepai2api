@@ -241,7 +241,9 @@ class Runner:
 
             persona = make_persona()
             provider = self.mail_factory(self.cfg, proxy)
-            domain = self._next_domain(index)
+            # 只有自有域名的 provider 才吃「站点要求的域名」；
+            # mail.tm / tempmail 这类临时邮箱必须用它自己的域名，否则 422。
+            domain = self._next_domain(index) if getattr(provider, "supports_custom_domain", True) else ""
             box = provider.allocate(local_part=persona.local_part, domain=domain)
             email = box.address
             self.emit({"type": "attempt", "index": index, "email": email, "provider": provider.name, "proxy": bool(proxy)})

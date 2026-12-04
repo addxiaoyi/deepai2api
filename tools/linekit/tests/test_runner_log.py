@@ -96,3 +96,12 @@ def test_pollinations_is_explicitly_anonymous():
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     assert module.SITE.anonymous is True
+
+def test_temp_mail_providers_reject_custom_domain():
+    """mail.tm 只有自家域名，把站点要求的域名传过去会被 422 拒掉。"""
+    from linekit.mailbox import FixedAddress, ImapCatchAll, MailTm, TempmailLol
+
+    assert MailTm.supports_custom_domain is False
+    assert TempmailLol.supports_custom_domain is False
+    assert ImapCatchAll.supports_custom_domain is True
+    assert FixedAddress.supports_custom_domain is True

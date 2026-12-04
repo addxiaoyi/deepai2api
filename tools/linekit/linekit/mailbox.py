@@ -68,6 +68,10 @@ class Message:
 
 class Provider:
     name = "base"
+    # 能不能用「站点要求的域名」建邮箱。
+    # imap / fixed 是自有域名，能用；mail.tm / tempmail 只有自家域名，
+    # 传别人的域名过去会被拒（mail.tm 直接 422）。
+    supports_custom_domain = True
 
     def allocate(self, local_part: str = "", domain: str = "") -> Mailbox:  # pragma: no cover
         raise NotImplementedError
@@ -129,6 +133,7 @@ class Provider:
 
 class MailTm(Provider):
     name = "mailtm"
+    supports_custom_domain = False
 
     def __init__(self, *, domain: str = "", proxy: str = "", timeout: float = 30.0) -> None:
         self.domain = domain
@@ -322,6 +327,7 @@ class FixedAddress(Provider):
 
 class TempmailLol(Provider):
     name = "tempmail_lol"
+    supports_custom_domain = False
 
     def __init__(self, *, domain: str = "", proxy: str = "", timeout: float = 30.0) -> None:
         self.domain = domain
