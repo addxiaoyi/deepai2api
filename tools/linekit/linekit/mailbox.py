@@ -167,7 +167,11 @@ class MailTm(Provider):
             )
         token = request(self.client, "POST", f"{MAILTM_API}/token", json={"address": address, "password": password})
         if token.status_code >= 400:
-            raise LineError(f"mail.tm token failed (HTTP {token.status_code})")
+            # 把响应体带上：401 可能是密码不对，也可能是同 IP 建号太多被限，
+            # 不带 body 的话两种原因长得一模一样，排障全靠猜。
+            raise LineError(
+                f"mail.tm token failed (HTTP {token.status_code})", detail=token.text[:200]
+            )
         return Mailbox(address=address, provider=self.name, token=str(token.json().get("token", "")),
                        meta={"password": password})
 
