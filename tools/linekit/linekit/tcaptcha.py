@@ -21,8 +21,8 @@ from __future__ import annotations
 import base64
 from typing import Any
 
-DEFAULT_THRESHOLD = 0.32
-SCALES = (0.6, 0.75, 0.9, 1.0, 1.15, 1.3, 1.5, 1.75, 2.0)
+DEFAULT_THRESHOLD = 0.22
+SCALES = tuple(round(0.4 + 0.1 * i, 2) for i in range(27))  # 0.4 ~ 3.0
 
 
 def _decode_data_uri(src: str) -> bytes:
@@ -32,7 +32,7 @@ def _decode_data_uri(src: str) -> bytes:
     return base64.b64decode(text)
 
 
-def _to_gray(blob: bytes):
+def _to_gray(blob: bytes, *, edges: bool = False):
     import cv2  # noqa: PLC0415
     import numpy as np  # noqa: PLC0415
 
@@ -40,7 +40,13 @@ def _to_gray(blob: bytes):
     img = cv2.imdecode(buf, cv2.IMREAD_COLOR)
     if img is None:
         raise ValueError("图片解码失败")
-    return cv2.cvtColor(img, cv2.COLOR_BGR2GRAY)
+    gray = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY)
+    if not edges:
+        return gray
+    # 提示图是纯白底黑线稿，背景图是照片 + 黑线稿。
+    # 直接比灰度会被照片纹理带偏，转成边缘图之后两边都是「线」，匹配才稳。
+    gray = cv2.GaussianBlur(gray, (3, 3), 0)
+    return cv2.Canny(gray, 60, 160)
 
 
 def split_prompt(prompt_gray, parts: int = 3):
@@ -71,8 +77,8 @@ def match_one(background_gray, template_gray, scales=SCALES):
 
 def solve_images(prompt_png: bytes, background_png: bytes, *, parts: int = 3, threshold: float = DEFAULT_THRESHOLD):
     """纯计算部分：返回 [(x, y, score), ...]，坐标是背景图的像素坐标（中心点）。"""
-    prompt = _to_gray(prompt_png)
-    background = _to_gray(background_png)
+    prompt = _to_gray(prompt_png, edges=True)
+    background = _to_gray(background_png, edges=True)
 
     results = []
     for piece in split_prompt(prompt, parts):
