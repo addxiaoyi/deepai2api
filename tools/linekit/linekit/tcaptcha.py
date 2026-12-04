@@ -116,20 +116,29 @@ def sift_locate(background_gray, template_gray, *, ratio: float = 0.8, min_good:
     import statistics  # noqa: PLC0415
 
     sift = cv2.SIFT_create(nfeatures=2000, contrastThreshold=0.01, edgeThreshold=10)
-    # 小图特征点太少，放大 2 倍再提
-    big = cv2.resize(template_gray, None, fx=2, fy=2, interpolation=cv2.INTER_CUBIC)
-    kp_t, des_t = sift.detectAndCompute(big, None)
     kp_b, des_b = sift.detectAndCompute(background_gray, None)
-    if des_t is None or des_b is None or len(kp_t) < 4 or len(kp_b) < 4:
+    if des_b is None or len(kp_b) < 4:
         return (0, -1, -1)
 
-    pairs = cv2.BFMatcher().knnMatch(des_t, des_b, k=2)
-    good = [m for pair in pairs if len(pair) == 2 for m, n in [pair] if m.distance < ratio * n.distance]
+    # 每次的背景图尺寸不一样（有时 672x480，有时 336x240），图标与提示图的比例
+    # 也就不固定。所以模板侧也做多尺度，取匹配数最多的那一档。
+    best_good, best_kp = [], None
+    for factor in (0.75, 1.0, 1.5, 2.0, 3.0):
+        scaled = cv2.resize(template_gray, None, fx=factor, fy=factor, interpolation=cv2.INTER_CUBIC)
+        kp_t, des_t = sift.detectAndCompute(scaled, None)
+        if des_t is None or len(kp_t) < 4:
+            continue
+        pairs = cv2.BFMatcher().knnMatch(des_t, des_b, k=2)
+        good = [m for pair in pairs if len(pair) == 2 for m, n in [pair] if m.distance < ratio * n.distance]
+        if len(good) > len(best_good):
+            best_good, best_kp = good, kp_b
+
+    good = best_good
     if len(good) < min_good:
         return (len(good), -1, -1)
 
-    xs = [kp_b[m.trainIdx].pt[0] for m in good]
-    ys = [kp_b[m.trainIdx].pt[1] for m in good]
+    xs = [best_kp[m.trainIdx].pt[0] for m in good]
+    ys = [best_kp[m.trainIdx].pt[1] for m in good]
     cx, cy = statistics.median(xs), statistics.median(ys)
 
     # 去掉离群点再算一次：真实图标是紧凑一团，误匹配会散得很开
