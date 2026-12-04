@@ -192,24 +192,44 @@ def _embed(crop, size: int = 224):
     return torch.nn.functional.normalize(feat, dim=-1)[0]
 
 
-def background_candidates(gray, *, min_area: int = 200, max_area: int = 15000):
-    """从背景图里切出候选图标（等比补边后的线稿裁剪）。"""
+# 候选提取的参数阶梯：不同批次的背景图亮度/对比差很多，
+# 一套固定阈值会出现「这张图切得出、那张图切不出」。逐级放宽，切够 3 个就停。
+_CANDIDATE_LADDER = (
+    dict(block=25, c=10, close_iter=1, min_area=200, max_area=15000, min_side=18, max_side=150),
+    dict(block=21, c=8, close_iter=2, min_area=120, max_area=30000, min_side=12, max_side=200),
+    dict(block=31, c=12, close_iter=1, min_area=80, max_area=40000, min_side=10, max_side=240),
+)
+
+
+def background_candidates(gray, *, min_area: int = 0, max_area: int = 0, want: int = 3):
+    """从背景图里切出候选图标（等比补边后的线稿裁剪）。
+
+    按 `_CANDIDATE_LADDER` 逐级放宽；拿到 >= want 个候选就返回。
+    """
     import cv2  # noqa: PLC0415
     import numpy as np  # noqa: PLC0415
 
-    mask = cv2.adaptiveThreshold(gray, 255, cv2.ADAPTIVE_THRESH_GAUSSIAN_C, cv2.THRESH_BINARY_INV, 25, 10)
-    mask = cv2.morphologyEx(mask, cv2.MORPH_CLOSE, np.ones((3, 3), np.uint8), iterations=1)
-    cnts, _ = cv2.findContours(mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
-    out = []
-    for c in cnts:
-        area = cv2.contourArea(c)
-        if area < min_area or area > max_area:
-            continue
-        x, y, w, h = cv2.boundingRect(c)
-        if w < 18 or h < 18 or w > 150 or h > 150:
-            continue
-        out.append({"box": (x, y, w, h), "crop": _pad_square(255 - gray[y : y + h, x : x + w])})
-    return out
+    best = []
+    for cfg in _CANDIDATE_LADDER:
+        mask = cv2.adaptiveThreshold(
+            gray, 255, cv2.ADAPTIVE_THRESH_GAUSSIAN_C, cv2.THRESH_BINARY_INV, cfg["block"], cfg["c"]
+        )
+        mask = cv2.morphologyEx(mask, cv2.MORPH_CLOSE, np.ones((3, 3), np.uint8), iterations=cfg["close_iter"])
+        cnts, _ = cv2.findContours(mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+        out = []
+        for c in cnts:
+            area = cv2.contourArea(c)
+            if area < cfg["min_area"] or area > cfg["max_area"]:
+                continue
+            x, y, w, h = cv2.boundingRect(c)
+            if w < cfg["min_side"] or h < cfg["min_side"] or w > cfg["max_side"] or h > cfg["max_side"]:
+                continue
+            out.append({"box": (x, y, w, h), "crop": _pad_square(255 - gray[y : y + h, x : x + w])})
+        if len(out) > len(best):
+            best = out
+        if len(best) >= want:
+            return best
+    return best
 
 
 def solve_images_dino(prompt_png: bytes, background_png: bytes, *, parts: int = 3, angles=range(0, 360, 45)):
