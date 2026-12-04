@@ -1,6 +1,7 @@
 // 邮箱池桥：stats 缓存、阈值判定、补货调用。
 
 import { test } from "node:test";
+import { readFileSync } from "node:fs";
 import assert from "node:assert/strict";
 
 import { createMailPool } from "../src/mail-pool.mjs";
@@ -136,4 +137,13 @@ test("check stats 失败时带 target 返回", () => {
   const result = pool.check({ target: 7 });
   assert.equal(result.ok, false);
   assert.equal(result.target, 7);
+});
+
+test("解释器按平台选（Windows=python / Linux=python3）", () => {
+  // 服务器上只有 python3，写死 python 会 ENOENT，接口返回 503 但池其实是好的
+  const expected = process.platform === "win32" ? "python" : "python3";
+  const source = readFileSync(new URL("../src/mail-pool.mjs", import.meta.url), "utf8");
+  assert.ok(source.includes(`process.platform === "win32" ? "python" : "python3"`), "应保留平台分支");
+  assert.ok(source.includes("DCG_PYTHON"), "应允许用环境变量覆盖");
+  assert.ok(expected === "python" || expected === "python3");
 });

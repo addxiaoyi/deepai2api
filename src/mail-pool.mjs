@@ -12,6 +12,11 @@ import { join } from "node:path";
 
 const CACHE_TTL_MS = 5_000;
 
+// 解释器名字跨平台不一样：Windows 是 `python`，Debian/Ubuntu 通常只有 `python3`。
+// 写死一个会在另一边直接 ENOENT（服务器上就踩到了，接口 503 但池是好的）。
+// 需要时用 DCG_PYTHON 覆盖。
+const PYTHON = String(process.env.DCG_PYTHON ?? "").trim() || (process.platform === "win32" ? "python" : "python3");
+
 const DEFAULTS = {
   db: "data/mail-pool.db",
   target: 30,
@@ -44,7 +49,7 @@ export function createMailPool({ repoRoot = process.cwd(), log = () => {}, run =
   const runner =
     run ??
     ((args) =>
-      spawnSync("python", ["-m", "mailhub", ...args], {
+      spawnSync(PYTHON, ["-m", "mailhub", ...args], {
         cwd: root,
         encoding: "utf8",
         timeout: DEFAULTS.timeoutMs,
