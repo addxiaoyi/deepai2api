@@ -77,11 +77,11 @@ def _rotate(image, angle: float):
     return cv2.warpAffine(image, matrix, (nw, nh), flags=cv2.INTER_LINEAR, borderValue=0)
 
 
-def match_one(background_gray, template_gray, scales=SCALES, angles=tuple(range(-180, 180, 20))):
+def match_one(background_gray, template_gray, scales=SCALES, angles=(0,)):
     """多尺度 + 多角度模板匹配，返回 (score, x, y, w, h)。
 
-    腾讯背景里的图标是**随机旋转**的，只做尺度扫描分数上不去（实测 0.3~0.5，
-    正确命中应该在 0.6 以上），所以要连角度一起扫。
+    默认只扫尺度（angles=(0,)）。传 angles=range(-180,180,20) 可以连旋转一起扫，
+    但实测旋转补边会产生黑边、反而把分数拉低，暂时不作为默认。
     """
     import cv2  # noqa: PLC0415
 
