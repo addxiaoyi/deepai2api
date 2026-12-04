@@ -525,6 +525,28 @@ class MailPool:
 
         return self._row_to_account(row) if row is not None else None
 
+    def requeue(self, account_id: str) -> None:
+        """中立归还：直接回 available，**不动 fail_count**。
+
+        用于「这个号还没真正被用到就失败了」的场景（比如注册卡在验证码，
+        邮件根本没发出去）。用 release(ok=False) 会把它记成一次失败，
+        连着几次就把好号打成 disabled —— 池子会被自己的失败计数掏空。
+        """
+        account_id = str(account_id or "").strip()
+        if not account_id:
+            raise MailPoolError("account_id 不能为空", code="BAD_ACCOUNT_ID")
+        with self._write() as conn:
+            conn.execute(
+                """
+                UPDATE mail_accounts
+                   SET status = 'available',
+                       lease_owner = '',
+                       lease_until = 0
+                 WHERE id = ?
+                """,
+                (account_id,),
+            )
+
     def release(self, account_id: str, *, ok: bool = True) -> None:
         """归还账号。
 

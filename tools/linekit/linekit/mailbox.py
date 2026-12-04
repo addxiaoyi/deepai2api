@@ -422,7 +422,11 @@ class PooledMail(Provider):
 
     def close(self) -> None:
         try:
-            self._inner.close()
+            # 一封码都没取到 → 这个号根本没被用上，中立归还，别记失败
+            if not self._codes and hasattr(self._inner, "requeue"):
+                self._inner.requeue()
+            else:
+                self._inner.close()
         except Exception:  # noqa: BLE001
             pass
 

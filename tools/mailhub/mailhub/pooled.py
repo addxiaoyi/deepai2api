@@ -125,6 +125,18 @@ class PooledProvider(MailProvider):
         self._release(ok=True)
         return link
 
+    def requeue(self) -> None:
+        """把租约中立地还回去（不算失败）。"""
+        if self._account is None:
+            return
+        try:
+            self.pool.requeue(self._account.id)
+        except MailPoolError:
+            pass
+        finally:
+            self._account = None
+            self._inner = None
+
     def close(self) -> None:
         # 先把内层对象抓住：_release() 会把 _inner 置空，后面就关不到了
         inner = self._inner
