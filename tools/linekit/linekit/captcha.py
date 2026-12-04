@@ -38,6 +38,8 @@ def from_browser(
             "camoufox 没装（pip install 'camoufox[geoip]'），或改用 --captcha manual --ticket/--randstr"
         ) from exc
 
+    import re as _re
+
     login_url = site.login_url or site.base_url
     marker = (site.verify_code_path or "/api/verification").split("?")[0]
     found: dict[str, str] = {}
@@ -52,19 +54,45 @@ def from_browser(
             url = request.url
             if marker not in url:
                 return
-            query = parse_qs(urlparse(url).query)
+            # 票据可能在 query 里，也可能在 POST body 里（腾讯云验证码两种都有）
+            sources = [parse_qs(urlparse(url).query)]
+            try:
+                body = request.post_data or ""
+                if body:
+                    sources.append(parse_qs(body))
+            except Exception:  # noqa: BLE001
+                pass
             for name in site.captcha_params or ("ticket", "randstr"):
-                value = (query.get(name) or [""])[0]
-                if value:
-                    found[name] = value
+                for source in sources:
+                    value = (source.get(name) or [""])[0]
+                    if value:
+                        found[name] = value
+                        break
 
         page.on("request", on_request)
         page.goto(login_url, wait_until="domcontentloaded", timeout=timeout * 1000)
         page.wait_for_timeout(2500)
 
-        # 邮箱输入框：不同站 placeholder 不同，挨个试
+        def click_first(candidates: list[Any], label: str) -> bool:
+            """按顺序试着点，成功返回 True。候选可以是字符串，也可以是正则。"""
+            for cand in candidates:
+                try:
+                    loc = page.get_by_text(cand, exact=False).first
+                    if loc.count():
+                        loc.click(timeout=3000)
+                        return True
+                except Exception:  # noqa: BLE001
+                    continue
+            return False
+
+        # 0) 有些站（agnes）默认在登录态，要先切到注册表单
+        click_first([_re.compile(r"注\s*册"), "Sign up", "Register"], "register-tab")
+        page.wait_for_timeout(1200)
+
+        # 1) 邮箱输入框：不同站 placeholder 不同，挨个试
         for selector in (
             "input[type='email']",
+            "input#email",
             "input[name='email']",
             "input[placeholder*='mail' i]",
             "input[placeholder*='邮箱']",
@@ -77,17 +105,24 @@ def from_browser(
             except Exception:  # noqa: BLE001
                 continue
 
+        # 2) 点「继续 / 发送验证码」触发验证码与发码请求。
+        #    注意中文按钮常带空格（"继 续"），必须用正则匹配，纯文本匹配会落空。
         deadline = time.time() + timeout
         clicked = False
         while time.time() < deadline:
             if not clicked:
-                for text in ("发送验证码", "Send code", "获取验证码", "Send verification", "Continue", "Next"):
-                    try:
-                        page.get_by_text(text, exact=False).first.click(timeout=2500)
-                        clicked = True
-                        break
-                    except Exception:  # noqa: BLE001
-                        continue
+                clicked = click_first(
+                    [
+                        _re.compile(r"继\s*续"),
+                        _re.compile(r"发\s*送\s*验\s*证\s*码"),
+                        _re.compile(r"获\s*取\s*验\s*证\s*码"),
+                        "Send code",
+                        "Send verification",
+                        "Continue",
+                        "Next",
+                    ],
+                    "submit",
+                )
             if found:
                 break
             page.wait_for_timeout(1000)
