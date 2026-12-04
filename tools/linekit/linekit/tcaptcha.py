@@ -232,6 +232,45 @@ def background_candidates(gray, *, min_area: int = 0, max_area: int = 0, want: i
     return best
 
 
+def split_prompt_robust(prompt_gray, parts: int = 3):
+    """把提示条切成 parts 个图标。
+
+    优先用轮廓：提示条是白底黑线稿，连通域就是图标本身。
+    轮廓切出来的数量不对（装饰箭头、粘连）再退回等分。
+    等分是不可靠的——提示条左侧常有个「◁」装饰，等分会把第一个图标切歪。
+    """
+    import cv2  # noqa: PLC0415
+    import numpy as np  # noqa: PLC0415
+
+    mask = cv2.adaptiveThreshold(prompt_gray, 255, cv2.ADAPTIVE_THRESH_GAUSSIAN_C, cv2.THRESH_BINARY_INV, 21, 8)
+    mask = cv2.morphologyEx(mask, cv2.MORPH_CLOSE, np.ones((3, 3), np.uint8), iterations=2)
+    cnts, _ = cv2.findContours(mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+
+    boxes = []
+    for c in cnts:
+        area = cv2.contourArea(c)
+        if area < 60:
+            continue
+        x, y, w, h = cv2.boundingRect(c)
+        if w < 8 or h < 12:
+            continue
+        boxes.append((x, y, w, h))
+
+    if len(boxes) == parts:
+        boxes.sort(key=lambda b: b[0])
+        pad = 3
+        crops = []
+        for x, y, w, h in boxes:
+            x0, y0 = max(0, x - pad), max(0, y - pad)
+            x1, y1 = min(prompt_gray.shape[1], x + w + pad), min(prompt_gray.shape[0], y + h + pad)
+            crops.append(255 - prompt_gray[y0:y1, x0:x1])
+        return [_pad_square(c) for c in crops]
+
+    # 回退：等分（至少保证数量对）
+    width = prompt_gray.shape[1] // parts
+    return [_pad_square(255 - prompt_gray[:, i * width : (i + 1) * width]) for i in range(parts)]
+
+
 def solve_images_dino(prompt_png: bytes, background_png: bytes, *, parts: int = 3, angles=range(0, 360, 45)):
     """DINOv2 方案：提示图等分 → 每个候选算 embedding → 取余弦相似度最高的。
 
@@ -249,8 +288,7 @@ def solve_images_dino(prompt_png: bytes, background_png: bytes, *, parts: int = 
 
     prompt = _to_gray(prompt_png)
     background = _to_gray(background_png)
-    width = prompt.shape[1] // parts
-    prompts = [_pad_square(255 - prompt[:, i * width : (i + 1) * width]) for i in range(parts)]
+    prompts = split_prompt_robust(prompt, parts=parts)
     candidates = background_candidates(background)
     if not candidates or not prompts:
         return []
