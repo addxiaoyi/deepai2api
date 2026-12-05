@@ -721,6 +721,16 @@ def build(config: dict[str, Any] | None = None, *, transport: Any = None) -> Mai
             transport=transport,
         )
 
+    if provider in ("sv7", "liulian", "sv7-mail"):
+        from .sv7 import Sv7Provider
+        return Sv7Provider(
+            pool_path=str(cfg.get("pool_path") or os.environ.get("SV7_POOL", "data/sv7-pool.json")),
+            links_dir=str(cfg.get("links_dir") or os.environ.get("SV7_LINKS_DIR", "data/sv7-links")),
+            base=str(cfg.get("base") or os.environ.get("SV7_BASE", "https://sv7.cn")),
+            low_water=int(cfg.get("low_water") or os.environ.get("SV7_LOW_WATER", "3")),
+            transport=transport,
+        )
+
     if provider in ("duckmail", "mailtm"):
         return DuckMailProvider(
             str(cfg.get("base") or os.environ.get("DUCKMAIL_BASE", "https://api.duckmail.sbs")),
